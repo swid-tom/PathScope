@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <title>PathScope Admin</title>
-  <link rel="stylesheet" href="/static/style.css?v=event-history-1" />
+  <link rel="stylesheet" href="/static/style.css?v=tracepath-sidecar-1" />
   <script src="/static/theme.js?v=compact-header-1" defer></script>
 </head>
 <body data-password-change-required="{{ 'true' if password_change_required else 'false' }}">
@@ -57,6 +57,10 @@
       <details>
         <summary>MTR protocol</summary>
         <p><b>TCP</b> follows service-port behavior and is useful for cloud/SaaS edges. <b>ICMP</b> is classic ping-style MTR and uses no port. <b>UDP</b> can help test UDP paths but is commonly filtered.</p>
+      </details>
+      <details>
+        <summary>Tracepath sidecar</summary>
+        <p>Optional per-target UDP tracepath runs only when MTR is set to UDP. It reports its own path MTU and best-effort return-path asymmetry hints; these are kept separate from MTR hop metrics.</p>
       </details>
       <details>
         <summary>Endpoint probe</summary>
@@ -116,6 +120,9 @@
         <option value="icmp">MTR ICMP/ping</option>
       </select>
       <input id="mtrPort" type="number" min="1" max="65535" placeholder="MTR probe port" title="Used only for MTR TCP/UDP. ICMP MTR does not use a port." />
+      <label class="inline-check" title="Runs an independent UDP tracepath only when MTR UDP is selected.">
+        <input id="tracepathEnabled" type="checkbox" disabled /> UDP tracepath sidecar (MTU/asymmetry)
+      </label>
       <input id="thresholdLatency" type="number" min="0" step="1" placeholder="Latency ms" />
       <input id="thresholdJitter" type="number" min="0" step="1" placeholder="Jitter ms" />
       <input id="thresholdLoss" type="number" min="0" max="100" step="0.1" placeholder="Loss %" />
@@ -187,7 +194,7 @@
         <div><code>GET /api/latest</code><span>Current status for all targets; drives dashboard cards.</span></div>
         <div><code>GET /api/status?target=&lt;host&gt;</code><span>Compact single-target status for external monitoring integrations.</span></div>
         <div><code>GET /api/summary?target=&lt;host&gt;&amp;window=24h</code><span>Chart time series for latency, jitter, loss, endpoint RTT/loss.</span></div>
-        <div><code>GET /api/runs?target=&lt;host&gt;&amp;window=1h&amp;limit=10</code><span>Recent raw probe runs for a target.</span></div>
+        <div><code>GET /api/runs?target=&lt;host&gt;&amp;window=1h&amp;limit=10</code><span>Recent probe runs, including optional separate tracepath UDP results.</span></div>
         <div><code>GET /api/runs/{id}/hops</code><span>Hop-by-hop MTR data for a run.</span></div>
         <div><code>GET /api/export.csv?target=&lt;host&gt;&amp;window=24h</code><span>CSV export matching the selected target/window.</span></div>
         <div><code>GET /api/alerts?limit=100</code><span>Logged alert events with expandable details.</span></div>
@@ -217,6 +224,6 @@
   </section>
   {% endif %}
 
-  <script src="/static/admin.js?v=incident-context-1"></script>
+  <script src="/static/admin.js?v=retention-prune-2"></script>
 </body>
 </html>

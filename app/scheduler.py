@@ -13,7 +13,17 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from app.config import AppConfig, TargetConfig
 from app.db import AlertEvent, Hop, PortCheck, Run, SessionLocal
-from app.probes import dns_probe, endpoint_probe, geoip, incident_context, mtr_probe, port_probe, tls_probe
+from app.probes import (
+    dns_probe,
+    endpoint_probe,
+    geoip,
+    incident_context,
+    mtr_probe,
+    port_probe,
+    tls_probe,
+    traceroute_probe,
+    tracepath_probe,
+)
 from app.queries import effective_path_hop
 
 log = logging.getLogger("pathscope.scheduler")
@@ -46,6 +56,46 @@ def _path_signature_from_hubs(hubs: list[dict]) -> str:
     return "|".join(_path_hosts_from_hubs(hubs))
 
 
+def _effective_metrics(run: Run, hop: Hop | None) -> dict[str, tuple[float | None, str]]:
+    return {
+        "latency": (
+            run.endpoint_avg_ms if run.endpoint_avg_ms is not None else hop.avg_ms if hop else None,
+            "endpoint" if run.endpoint_avg_ms is not None else "mtr",
+        ),
+        "jitter": (
+            run.endpoint_jitter_ms if run.endpoint_jitter_ms is not None else hop.stdev_ms if hop else None,
+            "endpoint" if run.endpoint_jitter_ms is not None else "mtr",
+        ),
+        "loss": (
+            run.endpoint_loss_pct if run.endpoint_loss_pct is not None else hop.loss_pct if hop else None,
+            "endpoint" if run.endpoint_loss_pct is not None else "mtr",
+        ),
+    }
+
+
+def _alert_thresholds(cfg: AppConfig, target: TargetConfig) -> dict[str, float]:
+    return {
+        "latency": target.alert_latency_ms if target.alert_latency_ms is not None else getattr(cfg, "alert_latency_ms", 250),
+        "jitter": target.alert_jitter_ms if target.alert_jitter_ms is not None else getattr(cfg, "alert_jitter_ms", 50),
+        "loss": target.alert_loss_pct if target.alert_loss_pct is not None else getattr(cfg, "alert_loss_pct", 2),
+    }
+
+
+def _endpoint_failed(run: Run | None) -> bool:
+    return bool(
+        run
+        and run.endpoint_probe_protocol
+        and (
+            run.endpoint_error
+            or (run.endpoint_loss_pct is not None and run.endpoint_loss_pct >= 100)
+        )
+    )
+
+
+def _service_results(ports: list[PortCheck]) -> dict[tuple[str, int], bool]:
+    return {(port.protocol, port.port): bool(port.success) for port in ports}
+
+
 def _record_alert(session, cfg: AppConfig, run: Run, severity: str, kind: str, message: str, details: Optional[dict] = None) -> None:
     if not cfg.alert_enabled:
         return
@@ -71,50 +121,130 @@ def _record_alert(session, cfg: AppConfig, run: Run, severity: str, kind: str, m
 
 
 def _evaluate_alerts(session, cfg: AppConfig, target: TargetConfig, run: Run) -> None:
-    if not cfg.alert_enabled:
-        return
-
     previous_run = (
         session.query(Run)
         .filter(Run.target == run.target, Run.id < run.id)
         .order_by(Run.id.desc())
         .first()
     )
-    if not run.success:
-        if previous_run is None or previous_run.success:
-            message = run.error or "Network path probe failed"
+    if cfg.alert_enabled:
+        if not run.success:
+            if previous_run is None or previous_run.success:
+                message = run.error or "Network path probe failed"
+                endpoint_status = (
+                    "not configured"
+                    if not run.endpoint_probe_protocol
+                    else "down"
+                    if _endpoint_failed(run)
+                    else "up"
+                    if run.endpoint_avg_ms is not None
+                    else "unknown"
+                )
+                _record_alert(
+                    session,
+                    cfg,
+                    run,
+                    "critical",
+                    "probe_failure",
+                    f"MTR path probe failed: {message}",
+                    {
+                        "probe": "mtr",
+                        "error": message,
+                        "endpoint_status": endpoint_status,
+                        "previous_run_id": previous_run.id if previous_run else None,
+                    },
+                )
+        elif previous_run is not None and not previous_run.success:
             _record_alert(
                 session,
                 cfg,
                 run,
-                "critical",
-                "probe_failure",
-                f"Probe failed: {message}",
-                {"error": message, "previous_run_id": previous_run.id if previous_run else None},
+                "info",
+                "probe_recovery",
+                "MTR path probe recovered",
+                {"previous_run_id": previous_run.id, "previous_error": previous_run.error},
             )
+
+    hop = effective_path_hop(session, run.id)
+    previous_hop = effective_path_hop(session, previous_run.id) if previous_run else None
+    thresholds = _alert_thresholds(cfg, target)
+    metrics = _effective_metrics(run, hop)
+    previous_metrics = _effective_metrics(previous_run, previous_hop) if previous_run else {}
+
+    if not cfg.alert_enabled:
         return
 
-    if previous_run is not None and not previous_run.success:
+    current_ports = session.query(PortCheck).filter(PortCheck.run_id == run.id).all()
+    previous_ports = (
+        session.query(PortCheck).filter(PortCheck.run_id == previous_run.id).all()
+        if previous_run
+        else []
+    )
+
+    endpoint_failed = _endpoint_failed(run)
+    previous_endpoint_failed = _endpoint_failed(previous_run)
+    if endpoint_failed and not previous_endpoint_failed:
+        _record_alert(
+            session,
+            cfg,
+            run,
+            "critical",
+            "endpoint_failure",
+            f"Endpoint probe failed: {run.endpoint_error or '100% packet loss'}",
+            {
+                "error": run.endpoint_error,
+                "endpoint_probe_protocol": run.endpoint_probe_protocol,
+                "endpoint_loss_pct": run.endpoint_loss_pct,
+            },
+        )
+    elif run.endpoint_probe_protocol and previous_endpoint_failed and not endpoint_failed:
         _record_alert(
             session,
             cfg,
             run,
             "info",
-            "probe_recovery",
-            "Probe recovered",
-            {"previous_run_id": previous_run.id, "previous_error": previous_run.error},
+            "endpoint_recovery",
+            "Endpoint probe recovered",
+            {"endpoint_probe_protocol": run.endpoint_probe_protocol},
         )
 
-    hop = effective_path_hop(session, run.id)
-    if not hop:
-        return
-    latency_ms = target.alert_latency_ms if target.alert_latency_ms is not None else cfg.alert_latency_ms
-    jitter_ms = target.alert_jitter_ms if target.alert_jitter_ms is not None else cfg.alert_jitter_ms
-    loss_pct = target.alert_loss_pct if target.alert_loss_pct is not None else cfg.alert_loss_pct
+    current_services = _service_results(current_ports)
+    previous_services = _service_results(previous_ports)
+    for (protocol, port), success in current_services.items():
+        was_successful = previous_services.get((protocol, port))
+        if not success and was_successful is not False:
+            _record_alert(
+                session,
+                cfg,
+                run,
+                "critical",
+                "service_failure",
+                f"{protocol.upper()}/{port} check failed",
+                {
+                    "protocol": protocol,
+                    "port": port,
+                    "error": next(
+                        (
+                            check.error
+                            for check in current_ports
+                            if check.protocol == protocol and check.port == port
+                        ),
+                        None,
+                    ),
+                },
+            )
+        elif success and was_successful is False:
+            _record_alert(
+                session,
+                cfg,
+                run,
+                "info",
+                "service_recovery",
+                f"{protocol.upper()}/{port} check recovered",
+                {"protocol": protocol, "port": port},
+            )
+
     path_change = target.alert_path_change if target.alert_path_change is not None else cfg.alert_path_change
-    effective_avg = run.endpoint_avg_ms if run.endpoint_avg_ms is not None else hop.avg_ms
-    effective_jitter = run.endpoint_jitter_ms if run.endpoint_jitter_ms is not None else hop.stdev_ms
-    effective_loss = run.endpoint_loss_pct if run.endpoint_loss_pct is not None else hop.loss_pct
 
     if path_change and run.path_changed:
         previous = (
@@ -136,33 +266,50 @@ def _evaluate_alerts(session, cfg: AppConfig, target: TargetConfig, run: Run) ->
             "current_hop_count": len(current_path),
         }
         _record_alert(session, cfg, run, "warning", "path_change", "Network path changed from previous successful run", details)
-    if effective_avg is not None and effective_avg >= latency_ms:
-        _record_alert(session, cfg, run, "critical", "latency", f"Endpoint latency {effective_avg:.1f} ms >= {latency_ms:.1f} ms", {
-            "measured_ms": effective_avg,
-            "threshold_ms": latency_ms,
-            "source": "endpoint" if run.endpoint_avg_ms is not None else "mtr_effective_hop",
-            "endpoint_probe_protocol": run.endpoint_probe_protocol,
-            "endpoint_avg_ms": run.endpoint_avg_ms,
-            "mtr_effective_hop": {"hop_num": hop.hop_num, "host": hop.host, "avg_ms": hop.avg_ms, "loss_pct": hop.loss_pct, "jitter_ms": hop.stdev_ms},
-        })
-    if effective_jitter is not None and effective_jitter >= jitter_ms:
-        _record_alert(session, cfg, run, "warning", "jitter", f"Endpoint jitter {effective_jitter:.1f} ms >= {jitter_ms:.1f} ms", {
-            "measured_ms": effective_jitter,
-            "threshold_ms": jitter_ms,
-            "source": "endpoint" if run.endpoint_jitter_ms is not None else "mtr_effective_hop",
-            "endpoint_probe_protocol": run.endpoint_probe_protocol,
-            "endpoint_jitter_ms": run.endpoint_jitter_ms,
-            "mtr_effective_hop": {"hop_num": hop.hop_num, "host": hop.host, "avg_ms": hop.avg_ms, "loss_pct": hop.loss_pct, "jitter_ms": hop.stdev_ms},
-        })
-    if effective_loss is not None and effective_loss >= loss_pct:
-        _record_alert(session, cfg, run, "critical", "loss", f"Endpoint loss {effective_loss:.1f}% >= {loss_pct:.1f}%", {
-            "measured_pct": effective_loss,
-            "threshold_pct": loss_pct,
-            "source": "endpoint" if run.endpoint_loss_pct is not None else "mtr_effective_hop",
-            "endpoint_probe_protocol": run.endpoint_probe_protocol,
-            "endpoint_loss_pct": run.endpoint_loss_pct,
-            "mtr_effective_hop": {"hop_num": hop.hop_num, "host": hop.host, "avg_ms": hop.avg_ms, "loss_pct": hop.loss_pct, "jitter_ms": hop.stdev_ms},
-        })
+
+    for metric, (value, source) in metrics.items():
+        if value is None:
+            continue
+        threshold = thresholds[metric]
+        previous_value = previous_metrics.get(metric, (None, source))[0]
+        is_breached = value >= threshold
+        was_breached = previous_value is not None and previous_value >= threshold
+        if is_breached == was_breached:
+            continue
+
+        unit = "%" if metric == "loss" else "ms"
+        severity = "warning" if metric == "jitter" else "critical"
+        if is_breached:
+            _record_alert(
+                session,
+                cfg,
+                run,
+                severity,
+                metric,
+                f"{metric.capitalize()} {value:.1f}{unit} >= {threshold:.1f}{unit}",
+                {
+                    "measured_pct" if metric == "loss" else "measured_ms": value,
+                    "threshold_pct" if metric == "loss" else "threshold_ms": threshold,
+                    "source": source,
+                    "endpoint_probe_protocol": run.endpoint_probe_protocol,
+                    "hop_num": hop.hop_num if hop else None,
+                    "host": hop.host if hop else None,
+                },
+            )
+        else:
+            _record_alert(
+                session,
+                cfg,
+                run,
+                "info",
+                f"{metric}_recovery",
+                f"{metric.capitalize()} returned below its {threshold:.1f}{unit} limit",
+                {
+                    "measured_pct" if metric == "loss" else "measured_ms": value,
+                    "threshold_pct" if metric == "loss" else "threshold_ms": threshold,
+                    "source": source,
+                },
+            )
 
 
 def probe_target(target: TargetConfig, cfg: AppConfig) -> None:
@@ -201,13 +348,49 @@ def probe_target(target: TargetConfig, cfg: AppConfig) -> None:
             mtr_protocol = target.mtr_protocol or cfg.mtr_protocol
             mtr_port = target.mtr_port or cfg.mtr_port
             hubs, mtr_err = mtr_probe.run_mtr(
-                target.host,
+                resolved_ip,
                 count=cfg.mtr_count,
                 protocol=mtr_protocol,
                 port=mtr_port,
                 tos=tos,
             )
+            max_hops = max(
+                (int(hub["count"]) for hub in (hubs or []) if str(hub.get("count", "")).isdigit()),
+                default=30,
+            )
+            if target.tracepath_enabled and mtr_protocol == "udp":
+                tracepath_result, tracepath_err = tracepath_probe.run_tracepath(
+                    resolved_ip,
+                    max_hops=max_hops,
+                    port=mtr_port,
+                )
+                if tracepath_result is None:
+                    tracepath_result = {
+                        "protocol": "udp",
+                        "port": mtr_port,
+                        "error": tracepath_err or "tracepath did not return results",
+                    }
+                    log.warning("tracepath sidecar failed for %s: %s", target.host, tracepath_result["error"])
+                else:
+                    tracepath_result["port"] = mtr_port
+                run.tracepath_json = json.dumps(tracepath_result, separators=(",", ":"))
+
             if hubs:
+                if any(not hub.get("host") or hub.get("host") == "???" for hub in hubs):
+                    traceroute_hubs, traceroute_err = traceroute_probe.run_traceroute(
+                        resolved_ip,
+                        max_hops=max_hops,
+                        protocol=mtr_protocol,
+                        port=mtr_port,
+                        tos=tos,
+                    )
+                    if traceroute_hubs is not None:
+                        hubs = traceroute_probe.fill_unknown_hops(hubs, traceroute_hubs)
+                    elif traceroute_err:
+                        log.warning("traceroute fallback failed for %s: %s", target.host, traceroute_err)
+                else:
+                    hubs = traceroute_probe.fill_unknown_hops(hubs, [])
+
                 signature = _path_signature_from_hubs(hubs)
                 previous = (
                     session.query(Run)
@@ -242,6 +425,7 @@ def probe_target(target: TargetConfig, cfg: AppConfig) -> None:
                             org=geo.get("org"),
                             country=geo.get("country"),
                             city=geo.get("city"),
+                            probe_source=hub.get("probe_source", "mtr"),
                         )
                     )
             else:
@@ -285,6 +469,9 @@ def probe_target(target: TargetConfig, cfg: AppConfig) -> None:
 
             if cfg.stun_enabled:
                 ok, ms, err = port_probe.stun_check(resolved_ip, cfg.stun_port, timeout=cfg.port_timeout_seconds, tos=tos)
+                service_checks.append(
+                    {"protocol": "udp-stun", "port": cfg.stun_port, "success": ok, "error": err}
+                )
                 session.add(
                     PortCheck(
                         run_id=run.id, protocol="udp-stun", port=cfg.stun_port, success=ok, latency_ms=ms, error=err
@@ -300,35 +487,61 @@ def probe_target(target: TargetConfig, cfg: AppConfig) -> None:
             trigger_reasons.append("mtr_failure")
         if run.path_changed:
             trigger_reasons.append("path_change")
-        previous_endpoint_failure = bool(
-            prior_run
-            and (
-                prior_run.endpoint_error
-                or (prior_run.endpoint_loss_pct is not None and prior_run.endpoint_loss_pct >= 100)
-            )
-        )
-        if (
-            run.endpoint_error or (run.endpoint_loss_pct is not None and run.endpoint_loss_pct >= 100)
-        ) and not previous_endpoint_failure:
+        previous_endpoint_failure = _endpoint_failed(prior_run)
+        endpoint_failure = _endpoint_failed(run)
+        if endpoint_failure and not previous_endpoint_failure:
             trigger_reasons.append("endpoint_failure")
-        elif (
+        elif run.endpoint_probe_protocol and previous_endpoint_failure and not endpoint_failure:
+            trigger_reasons.append("endpoint_recovery")
+        if (
             run.endpoint_loss_pct is not None
             and run.endpoint_loss_pct > 0
             and not (prior_run and prior_run.endpoint_loss_pct and prior_run.endpoint_loss_pct > 0)
         ):
             trigger_reasons.append("endpoint_loss")
+
+        thresholds = _alert_thresholds(cfg, target)
+        current_hop = effective_path_hop(session, run.id)
+        previous_hop = effective_path_hop(session, prior_run.id) if prior_run else None
+        current_metrics = _effective_metrics(run, current_hop)
+        previous_metrics = _effective_metrics(prior_run, previous_hop) if prior_run else {}
+        triggered_metrics = {}
+        for metric, (value, source) in current_metrics.items():
+            threshold = thresholds[metric]
+            previous_value = previous_metrics.get(metric, (None, source))[0]
+            if value is not None and value >= threshold and (
+                previous_value is None or previous_value < threshold
+            ):
+                trigger_reasons.append(f"{metric}_threshold")
+                triggered_metrics[metric] = {
+                    "value": value,
+                    "threshold": threshold,
+                    "source": source,
+                }
+
         current_failed_services = {
             (check["protocol"], check["port"])
             for check in service_checks
             if not check["success"]
         }
-        previous_failed_services = {
-            (check.protocol, check.port)
-            for check in (prior_run.port_checks if prior_run else [])
-            if not check.success
+        current_service_results = {
+            (check["protocol"], check["port"]): check["success"] for check in service_checks
         }
-        if current_failed_services - previous_failed_services:
+        previous_service_results = _service_results(prior_run.port_checks) if prior_run else {}
+        new_service_failures = {
+            service
+            for service in current_failed_services
+            if previous_service_results.get(service) is not False
+        }
+        recovered_services = {
+            service
+            for service, success in current_service_results.items()
+            if success and previous_service_results.get(service) is False
+        }
+        if new_service_failures:
             trigger_reasons.append("service_failure")
+        if recovered_services:
+            trigger_reasons.append("service_recovery")
 
         if trigger_reasons:
             if cfg.geoip_enabled and resolved_ip and resolved_ip not in geo_map:
@@ -374,10 +587,31 @@ def probe_target(target: TargetConfig, cfg: AppConfig) -> None:
                 "current_path": current_route,
                 "mtr_success": bool(run.success),
                 "mtr_error": run.error,
+                "mtr_status": "up" if run.success else "down",
                 "endpoint_protocol": run.endpoint_probe_protocol,
+                "endpoint_status": (
+                    "not_configured"
+                    if run.endpoint_probe_protocol is None
+                    else "down"
+                    if endpoint_failure
+                    else "up"
+                    if run.endpoint_avg_ms is not None
+                    else "unknown"
+                ),
                 "endpoint_avg_ms": run.endpoint_avg_ms,
                 "endpoint_loss_pct": run.endpoint_loss_pct,
+                "endpoint_jitter_ms": run.endpoint_jitter_ms,
                 "endpoint_error": run.endpoint_error,
+                "metric_thresholds": thresholds,
+                "triggered_metrics": triggered_metrics,
+                "failed_services": [
+                    {"protocol": protocol, "port": port}
+                    for protocol, port in sorted(new_service_failures)
+                ],
+                "recovered_services": [
+                    {"protocol": protocol, "port": port}
+                    for protocol, port in sorted(recovered_services)
+                ],
                 "service_checks": service_checks,
             }
             context = incident_context.collect_incident_context(
@@ -404,10 +638,22 @@ def prune_old_data(cfg: AppConfig) -> None:
     try:
         retention_days = cfg.retention_days
         cutoff = dt.datetime.utcnow() - dt.timedelta(days=retention_days)
+        old_run_ids = session.query(Run.id).filter(Run.timestamp < cutoff)
+        session.query(Hop).filter(Hop.run_id.in_(old_run_ids)).delete(synchronize_session=False)
+        session.query(PortCheck).filter(PortCheck.run_id.in_(old_run_ids)).delete(
+            synchronize_session=False
+        )
         deleted = session.query(Run).filter(Run.timestamp < cutoff).delete(synchronize_session=False)
+        deleted_alerts = (
+            session.query(AlertEvent)
+            .filter(AlertEvent.timestamp < cutoff)
+            .delete(synchronize_session=False)
+        )
         session.commit()
         if deleted:
             log.info("pruned %d runs older than %d days", deleted, retention_days)
+        if deleted_alerts:
+            log.info("pruned %d alerts older than %d days", deleted_alerts, retention_days)
     except Exception:
         log.exception("prune_old_data failed")
         session.rollback()

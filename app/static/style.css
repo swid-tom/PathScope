@@ -1698,6 +1698,30 @@ button.danger:hover { border-color: var(--bad); }
   margin-top: 10px;
 }
 
+.tracepath-panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin: 18px 0;
+  padding: 14px;
+}
+.tracepath-panel h2 { font-size: 1rem; margin: 0 0 6px; }
+.tracepath-panel p { color: var(--muted); margin: 6px 0; }
+.tracepath-hop-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.tracepath-hop {
+  align-items: center;
+  background: var(--control-bg);
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 9px;
+}
+.tracepath-asymmetry { color: var(--warn-text); }
+.tracepath-hop-mtu { color: var(--muted); font-size: 0.8rem; }
+.tracepath-note { font-size: 0.82rem; }
+
 .path-viz {
   align-items: center;
   background: var(--panel-inset);

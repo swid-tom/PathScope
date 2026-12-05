@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <title>PathScope — Network Path &amp; Edge Monitor</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-  <link rel="stylesheet" href="/static/style.css?v=event-history-1" />
+  <link rel="stylesheet" href="/static/style.css?v=tracepath-sidecar-1" />
   <script src="/static/theme.js?v=compact-header-1" defer></script>
 </head>
 <body>
@@ -103,7 +103,7 @@
       <details>
         <summary>Path view</summary>
         <p>The horizontal path view shows the latest visible route for the selected target. Hidden or non-responding hops can be shown with the checkbox.</p>
-        <p>The hop table below gives the run timestamp, raw hop latency, loss, jitter, BGP origin ASN and prefix, organization, and approximate geography. ASN source is shown on hover. Its Network / ISP column labels Tier 1 providers, private addresses, CGNAT, and other network types.</p>
+        <p>The hop table below gives the run timestamp, probe source, raw hop latency, loss, jitter, BGP origin ASN and prefix, organization, and approximate geography. Traceroute fills only unanswered MTR hop numbers when it gets a response. ASN source is shown on hover. Its Network / ISP column labels Tier 1 providers, private addresses, CGNAT, and other network types.</p>
       </details>
       <details>
         <summary>Path change context</summary>
@@ -169,9 +169,16 @@
     </div>
   </section>
 
+  <section id="tracepathPanel" class="tracepath-panel hidden" role="status" aria-live="polite">
+    <h2>Tracepath sidecar (UDP)</h2>
+    <p id="tracepathSummary"></p>
+    <div id="tracepathHopList" class="tracepath-hop-list"></div>
+    <p class="tracepath-note">Independent UDP evidence; it does not fill or alter MTR hop metrics or use its DSCP/TOS setting. Asymmetry annotations are estimates, not proof of a reverse route.</p>
+  </section>
+
   <section>
     <div class="section-heading">
-      <h2>Latest path (MTR)</h2>
+      <h2>Latest path (MTR + traceroute fallback)</h2>
       <div class="path-heading-controls">
         <label class="inline-check"><input id="showUnknownHops" type="checkbox" /> Show ??? hops</label>
       </div>
@@ -182,7 +189,7 @@
     <table id="hopsTable">
       <thead>
         <tr>
-          <th>#</th><th>Timestamp (ET)</th><th>Network / ISP</th><th>Host</th><th>Loss %</th><th>Sent</th>
+          <th>#</th><th>Timestamp (ET)</th><th>Network / ISP</th><th>Host</th><th>Probe</th><th>Loss %</th><th>Sent</th>
           <th>Last</th><th>Avg</th><th>Best</th><th>Worst</th><th>StDev</th>
           <th>ASN</th><th>Org</th><th title="Prefix announced by the BGP origin ASN">BGP prefix</th><th>Country</th><th>City</th>
         </tr>
@@ -191,8 +198,8 @@
     </table>
   </section>
 
-    <script src="/static/alert-details.js?v=event-history-1"></script>
-    <script src="/static/incident-context.js?v=event-history-1"></script>
-    <script src="/static/dashboard.js?v=event-history-1"></script>
+    <script src="/static/alert-details.js?v=health-transitions-1"></script>
+    <script src="/static/incident-context.js?v=health-transitions-1"></script>
+    <script src="/static/dashboard.js?v=health-transitions-1"></script>
 </body>
 </html>

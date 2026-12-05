@@ -5,7 +5,12 @@
     mtr_failure: "Path probe failed",
     endpoint_failure: "Endpoint probe failed",
     endpoint_loss: "Endpoint packet loss detected",
+    endpoint_recovery: "Endpoint probe recovered",
     service_failure: "Service check failed",
+    service_recovery: "Service check recovered",
+    latency_threshold: "Latency exceeded its threshold",
+    jitter_threshold: "Jitter exceeded its threshold",
+    loss_threshold: "Packet loss exceeded its threshold",
   };
 
   const confidenceLabels = {

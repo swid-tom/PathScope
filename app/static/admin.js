@@ -51,6 +51,7 @@ const helpBtn = document.getElementById("helpBtn");
 const closeHelpBtn = document.getElementById("closeHelpBtn");
 const helpDrawer = document.getElementById("helpDrawer");
 const helpBackdrop = document.getElementById("helpBackdrop");
+const tracepathEnabled = document.getElementById("tracepathEnabled");
 
 let editingHost = null;
 let targets = [];
@@ -95,6 +96,13 @@ function updateMtrPortState() {
   port.classList.toggle("hidden", isIcmp);
   if (isIcmp) port.value = "";
   else if (!port.value) port.value = "443";
+  updateTracepathState();
+}
+
+function updateTracepathState() {
+  const isUdp = document.getElementById("mtrProtocol").value === "udp";
+  tracepathEnabled.disabled = !isUdp;
+  if (!isUdp) tracepathEnabled.checked = false;
 }
 
 function updateEndpointPortState() {
@@ -117,6 +125,7 @@ function formPayload() {
     tcp_ports: portsFromInput(),
     mtr_protocol: mtrProtocol,
     mtr_port: mtrProtocol === "icmp" ? null : mtrPort,
+    tracepath_enabled: tracepathEnabled.checked,
     alert_latency_ms: numberOrNull(document.getElementById("thresholdLatency").value),
     alert_jitter_ms: numberOrNull(document.getElementById("thresholdJitter").value),
     alert_loss_pct: numberOrNull(document.getElementById("thresholdLoss").value),
@@ -137,6 +146,7 @@ function clearForm() {
   document.getElementById("mtrProtocol").value = "tcp";
   document.getElementById("mtrPort").value = "443";
   updateMtrPortState();
+  tracepathEnabled.checked = false;
   document.getElementById("thresholdPathChange").checked = false;
   document.getElementById("endpointEnabled").checked = true;
   document.getElementById("endpointProtocol").value = "tcp";
@@ -175,6 +185,7 @@ function renderTargets() {
       <div class="target-thresholds">
         <span>TCP/TLS checks ${escapeHTML(target.tcp_ports.length ? target.tcp_ports.join(",") : "none")}</span>
         <span>MTR ${escapeHTML(target.effective_mtr.protocol)}${target.effective_mtr.protocol === "icmp" ? "" : `/${escapeHTML(target.effective_mtr.port)}`}</span>
+        <span>Tracepath UDP ${target.tracepath_enabled && target.effective_mtr.protocol === "udp" ? "on" : "off"}</span>
         <span>Latency ${escapeHTML(target.alert_latency_ms ?? target.effective_alerts.latency_ms)} ms</span>
         <span>Jitter ${escapeHTML(target.alert_jitter_ms ?? target.effective_alerts.jitter_ms)} ms</span>
         <span>Loss ${escapeHTML(target.alert_loss_pct ?? target.effective_alerts.loss_pct)}%</span>
@@ -207,6 +218,8 @@ targetRows.addEventListener("click", async (event) => {
     document.getElementById("mtrProtocol").value = target.mtr_protocol ?? target.effective_mtr.protocol;
     document.getElementById("mtrPort").value = (target.mtr_protocol ?? target.effective_mtr.protocol) === "icmp" ? "" : target.mtr_port ?? target.effective_mtr.port;
     updateMtrPortState();
+    tracepathEnabled.checked = target.tracepath_enabled;
+    updateTracepathState();
     document.getElementById("thresholdLatency").value = target.alert_latency_ms ?? "";
     document.getElementById("thresholdJitter").value = target.alert_jitter_ms ?? "";
     document.getElementById("thresholdLoss").value = target.alert_loss_pct ?? "";
@@ -259,6 +272,7 @@ document.getElementById("endpointProtocol").addEventListener("change", updateEnd
 helpBtn.addEventListener("click", () => setHelpOpen(true));
 closeHelpBtn.addEventListener("click", () => setHelpOpen(false));
 helpBackdrop.addEventListener("click", () => setHelpOpen(false));
+updateMtrPortState();
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") setHelpOpen(false);
 });
@@ -269,7 +283,9 @@ pruneBtn.addEventListener("click", async () => {
   maintenanceMessage.textContent = "Pruning old history...";
   const res = await fetch(`/api/maintenance/prune?retention_days=${encodeURIComponent(days)}`, { method: "POST" });
   const result = await res.json().catch(() => ({}));
-  maintenanceMessage.textContent = res.ok ? `Pruned ${result.deleted_runs || 0} runs.` : result.detail || "Prune failed";
+  maintenanceMessage.textContent = res.ok
+    ? `Pruned ${result.deleted_runs || 0} runs and ${result.deleted_alerts || 0} alerts.`
+    : result.detail || "Prune failed";
 });
 
 saveRetentionBtn.addEventListener("click", async () => {

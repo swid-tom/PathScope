@@ -23,6 +23,9 @@ const pathViz = document.getElementById("pathViz");
 const pathHoverDetails = document.getElementById("pathHoverDetails");
 const unknownHopsStatus = document.getElementById("unknownHopsStatus");
 const hopsTableBody = document.querySelector("#hopsTable tbody");
+const tracepathPanel = document.getElementById("tracepathPanel");
+const tracepathSummary = document.getElementById("tracepathSummary");
+const tracepathHopList = document.getElementById("tracepathHopList");
 
 let latencyChart, hopCountChart;
 let chartPoints = [];
@@ -33,6 +36,7 @@ let chartZoomReturnRange = null;
 let recentAlerts = [];
 let latestHopRecords = [];
 let latestHopRunTimestamp = null;
+let latestTracepath = null;
 const expandedRecentAlertIds = new Set();
 let alertsMinimized = false;
 let draggedTarget = null;
@@ -519,10 +523,10 @@ async function loadStatusCards(asOfTimestamp = null) {
         await refreshAll();
       }
     });
-    const qualityScore = Number.isFinite(Number(t.quality?.score))
-      ? Math.max(0, Math.min(100, Number(t.quality.score)))
-      : 0;
-    const qualityGrade = String(t.quality?.grade || "");
+    const hasQualityScore = typeof t.quality?.score === "number" && Number.isFinite(t.quality.score);
+    const qualityScore = hasQualityScore ? Math.max(0, Math.min(100, t.quality.score)) : null;
+    const qualityGrade = String(t.quality?.grade || "Unknown");
+    const qualityScoreLabel = qualityScore === null ? "—" : qualityScore;
     const thresholds = t.effective_alerts || {};
     div.innerHTML = `
       <div class="card-heading">
@@ -532,16 +536,14 @@ async function loadStatusCards(asOfTimestamp = null) {
         </div>
         <span
           class="quality-badge ${escapeHTML(qualityGrade.toLowerCase())}"
-          style="--quality-level:${qualityScore}%"
-          role="meter"
-          aria-label="Health score ${qualityScore} out of 100"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow="${qualityScore}"
-          title="${escapeHTML(`${qualityScore}/100 ${qualityGrade}`.trim())}"
+          style="--quality-level:${qualityScore ?? 0}%"
+          role="${qualityScore === null ? "status" : "meter"}"
+          aria-label="${qualityScore === null ? "Health score unavailable" : `Health score ${qualityScore} out of 100`}"
+          ${qualityScore === null ? "" : `aria-valuemin="0" aria-valuemax="100" aria-valuenow="${qualityScore}"`}
+          title="${escapeHTML(qualityScore === null ? qualityGrade : `${qualityScore}/100 ${qualityGrade}`)}"
         >
           <span class="quality-meter-label">
-            <strong>${qualityScore}</strong>
+            <strong>${qualityScoreLabel}</strong>
             <span>${escapeHTML(qualityGrade)}</span>
           </span>
           <span class="quality-track" aria-hidden="true">
@@ -550,6 +552,8 @@ async function loadStatusCards(asOfTimestamp = null) {
         </span>
       </div>
       <div class="row"><span>Resolved IP</span><b>${escapeHTML(t.resolved_ip || "-")}</b></div>
+      <div class="row"><span>Path probe</span><b class="${t.mtr_status === "up" ? "metric-good" : "metric-warn"}">${escapeHTML(t.mtr_status || (t.success ? "up" : "down"))}</b></div>
+      <div class="row"><span>Endpoint/service</span><b class="${t.service_reachable === true ? "metric-good" : t.service_reachable === false ? "metric-warn" : ""}">${t.service_reachable === true ? "reachable" : t.service_reachable === false ? "unreachable" : t.endpoint_status === "unknown" ? "unknown" : "not configured"}</b></div>
       ${t.dns_sinkhole_match ? `<div class="row warn-text"><span>DNS security range</span><b>${escapeHTML(t.dns_sinkhole_range)}</b></div>` : ""}
       ${t.dns_validation_warning ? `<div class="row warn-text"><span>DNS warning</span><b>${escapeHTML(t.dns_validation_warning)}</b></div>` : ""}
       <div class="row"><span>Quality reason</span><b>${escapeHTML((t.quality?.reasons || ["-"])[0])}</b></div>
@@ -804,8 +808,10 @@ async function loadLatestHops() {
   if (!target) {
     latestHopRecords = [];
     latestHopRunTimestamp = null;
+    latestTracepath = null;
     renderRecentEvents([]);
     renderLatestHops();
+    renderTracepath();
     return;
   }
   const params = rangeParams();
@@ -816,8 +822,10 @@ async function loadLatestHops() {
   if (!runs.length) {
     latestHopRecords = [];
     latestHopRunTimestamp = null;
+    latestTracepath = null;
     renderRecentEvents([]);
     renderLatestHops();
+    renderTracepath();
     return;
   }
 
@@ -840,7 +848,9 @@ async function loadLatestHops() {
   const hopsRes = await fetch(`/api/runs/${runs[0].id}/hops`);
   latestHopRecords = await hopsRes.json();
   latestHopRunTimestamp = fmtEastern(runs[0].timestamp);
+  latestTracepath = runs[0].tracepath;
   renderLatestHops();
+  renderTracepath();
 }
 
 function renderRecentEvents(events) {
@@ -883,13 +893,75 @@ function renderLatestHops() {
     const tr = document.createElement("tr");
     if (h.loss_pct > 0) tr.className = "loss";
     tr.innerHTML = `
-      <td>${escapeHTML(h.hop_num)}</td><td>${escapeHTML(latestHopRunTimestamp || "-")}</td><td>${renderNetworkMarker(h)}</td><td>${escapeHTML(h.host || "???")}</td><td>${fmt(h.loss_pct)}</td><td>${escapeHTML(h.sent ?? "-")}</td>
+      <td>${escapeHTML(h.hop_num)}</td><td>${escapeHTML(latestHopRunTimestamp || "-")}</td><td>${renderNetworkMarker(h)}</td><td>${escapeHTML(h.host || "???")}</td><td>${h.probe_source === "traceroute" ? "Traceroute" : "MTR"}</td><td>${fmt(h.loss_pct)}</td><td>${escapeHTML(h.sent ?? "-")}</td>
       <td>${fmt(h.last_ms)}</td><td>${fmt(h.avg_ms)}</td><td>${fmt(h.best_ms)}</td><td>${fmt(h.worst_ms)}</td><td>${fmt(h.stdev_ms)}</td>
       <td title="${escapeHTML(h.asn_source ? `Source: ${h.asn_source}` : "ASN source unavailable")}">${escapeHTML(h.asn || "-")}</td><td>${escapeHTML(h.org || "-")}</td><td>${escapeHTML(h.bgp_prefix || "-")}</td><td>${escapeHTML(h.country || "-")}</td><td>${escapeHTML(h.city || "-")}</td>
     `;
     rows.appendChild(tr);
   });
   hopsTableBody.replaceChildren(rows);
+}
+
+function renderTracepath() {
+  tracepathPanel.classList.toggle("hidden", !latestTracepath);
+  tracepathHopList.replaceChildren();
+  if (!latestTracepath) {
+    tracepathSummary.textContent = "";
+    return;
+  }
+
+  if (latestTracepath.error) {
+    tracepathSummary.textContent = `Tracepath could not collect data: ${latestTracepath.error}`;
+    return;
+  }
+
+  const metrics = [
+    `UDP port ${latestTracepath.port ?? "-"}`,
+    `path MTU ${latestTracepath.path_mtu_bytes ? `${latestTracepath.path_mtu_bytes} bytes` : "unknown"}`,
+    `outbound hops ${latestTracepath.hop_count ?? "unknown"}`,
+    `return-hop estimate ${latestTracepath.return_hop_count ?? "unknown"}`,
+    latestTracepath.destination_reached ? "destination reached" : "destination not confirmed",
+  ];
+  if (
+    latestTracepath.hop_count !== null
+    && latestTracepath.hop_count !== undefined
+    && latestTracepath.return_hop_count !== null
+    && latestTracepath.return_hop_count !== undefined
+    && latestTracepath.hop_count !== latestTracepath.return_hop_count
+  ) {
+    metrics.push("ASYM? hop-count mismatch");
+  }
+  tracepathSummary.textContent = metrics.join(" · ");
+
+  const hops = latestTracepath.hops || [];
+  if (!hops.length) {
+    tracepathHopList.textContent = "No tracepath hops responded.";
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  hops.forEach((hop) => {
+    const item = document.createElement("div");
+    item.className = "tracepath-hop";
+    const detail = document.createElement("span");
+    detail.textContent = `Hop ${hop.hop_num}: ${hop.host} · ${fmt(hop.rtt_ms)} ms`;
+    item.appendChild(detail);
+    if (hop.asymm_return_hops !== null && hop.asymm_return_hops !== undefined) {
+      const marker = document.createElement("strong");
+      marker.className = "tracepath-asymmetry";
+      marker.textContent = `ASYM? back ${hop.asymm_return_hops}`;
+      marker.title = "Tracepath's estimated return-hop count; this is a best-effort hint.";
+      item.appendChild(marker);
+    }
+    if (hop.pmtu_bytes) {
+      const mtu = document.createElement("span");
+      mtu.className = "tracepath-hop-mtu";
+      mtu.textContent = `PMTU ${hop.pmtu_bytes}`;
+      item.appendChild(mtu);
+    }
+    fragment.appendChild(item);
+  });
+  tracepathHopList.replaceChildren(fragment);
 }
 
 function renderPathViz(hops) {
@@ -971,7 +1043,8 @@ function renderPathViz(hops) {
 
     const networkDetail = hop.network_type ? ` | ${hop.network_type}` : "";
     const prefixDetail = hop.bgp_prefix ? ` | BGP prefix ${hop.bgp_prefix}` : "";
-    const details = `Hop ${hop.hop_num}: ${hop.host} | avg ${fmt(hop.avg_ms)} ms | loss ${fmt(hop.loss_pct)}% | ${hop.asn || "ASN unknown"} | ${hop.org || "Org unknown"}${prefixDetail}${networkDetail}`;
+    const probeSource = hop.probe_source === "traceroute" ? "Traceroute fallback" : "MTR";
+    const details = `Hop ${hop.hop_num}: ${hop.host} | ${probeSource} | avg ${fmt(hop.avg_ms)} ms | loss ${fmt(hop.loss_pct)}% | ${hop.asn || "ASN unknown"} | ${hop.org || "Org unknown"}${prefixDetail}${networkDetail}`;
     card.title = details;
     card.addEventListener("mouseenter", () => { pathHoverDetails.textContent = details; });
     card.addEventListener("focus", () => { pathHoverDetails.textContent = details; });

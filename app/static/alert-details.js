@@ -31,12 +31,19 @@
   };
 
   const alertTitles = {
-    probe_failure: "Probe failed",
-    probe_recovery: "Connection recovered",
+    probe_failure: "MTR path probe failed",
+    probe_recovery: "MTR path probe recovered",
+    endpoint_failure: "Endpoint probe failed",
+    endpoint_recovery: "Endpoint probe recovered",
+    service_failure: "Service check failed",
+    service_recovery: "Service check recovered",
     path_change: "Network path changed",
     latency: "High latency",
+    latency_recovery: "Latency recovered",
     jitter: "High jitter",
+    jitter_recovery: "Jitter recovered",
     loss: "Packet loss detected",
+    loss_recovery: "Packet loss recovered",
   };
 
   const severityLabels = {
@@ -85,13 +92,13 @@
         : "The route changed since the previous successful check.";
     } else if (kind === "probe_failure") {
       const reason = String(details.error || alert.message || "")
-        .replace(/^probe failed:\s*/i, "")
+        .replace(/^mtr path probe failed:\s*/i, "")
         .trim();
       summary = reason
-        ? `The probe could not reach the target. ${reason}`
-        : "The probe could not reach the target.";
+        ? `The MTR path probe failed; endpoint and service checks are shown separately. ${reason}`
+        : "The MTR path probe failed; endpoint and service checks are shown separately.";
     } else if (kind === "probe_recovery") {
-      summary = "The target responded again after a failed check.";
+      summary = "The MTR path probe recovered.";
     }
 
     const severity = String(alert.severity || "").toLowerCase();

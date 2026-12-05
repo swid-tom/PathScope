@@ -45,6 +45,7 @@ class Run(Base):
     error = Column(String, nullable=True)
     path_signature = Column(Text, nullable=True)
     path_changed = Column(Boolean, default=False)
+    tracepath_json = Column(Text, nullable=True)
     endpoint_probe_protocol = Column(String, nullable=True)
     endpoint_avg_ms = Column(Float, nullable=True)
     endpoint_loss_pct = Column(Float, nullable=True)
@@ -76,6 +77,7 @@ class Hop(Base):
     org = Column(String, nullable=True)
     country = Column(String, nullable=True)
     city = Column(String, nullable=True)
+    probe_source = Column(String, default="mtr", nullable=False)
 
     run = relationship("Run", back_populates="hops")
 
@@ -115,6 +117,7 @@ SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 @event.listens_for(engine, "connect")
 def _configure_sqlite(dbapi_connection, _connection_record) -> None:
     cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
     cursor.execute("PRAGMA busy_timeout=30000")
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.close()
@@ -132,6 +135,8 @@ def _migrate_sqlite() -> None:
             conn.exec_driver_sql("ALTER TABLE runs ADD COLUMN path_signature TEXT")
         if "path_changed" not in columns:
             conn.exec_driver_sql("ALTER TABLE runs ADD COLUMN path_changed BOOLEAN DEFAULT 0")
+        if "tracepath_json" not in columns:
+            conn.exec_driver_sql("ALTER TABLE runs ADD COLUMN tracepath_json TEXT")
         if "endpoint_probe_protocol" not in columns:
             conn.exec_driver_sql("ALTER TABLE runs ADD COLUMN endpoint_probe_protocol TEXT")
         if "endpoint_avg_ms" not in columns:
@@ -165,7 +170,15 @@ def _migrate_sqlite() -> None:
             conn.exec_driver_sql("ALTER TABLE hops ADD COLUMN asn_source TEXT")
         if "bgp_prefix" not in hop_columns:
             conn.exec_driver_sql("ALTER TABLE hops ADD COLUMN bgp_prefix TEXT")
+        if "probe_source" not in hop_columns:
+            conn.exec_driver_sql("ALTER TABLE hops ADD COLUMN probe_source TEXT NOT NULL DEFAULT 'mtr'")
         alert_columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(alert_events)").fetchall()}
         if "details" not in alert_columns:
             conn.exec_driver_sql("ALTER TABLE alert_events ADD COLUMN details TEXT")
+        conn.exec_driver_sql(
+            "DELETE FROM hops WHERE NOT EXISTS (SELECT 1 FROM runs WHERE runs.id = hops.run_id)"
+        )
+        conn.exec_driver_sql(
+            "DELETE FROM port_checks WHERE NOT EXISTS (SELECT 1 FROM runs WHERE runs.id = port_checks.run_id)"
+        )
         conn.commit()

@@ -69,7 +69,10 @@ def service_reachability(run: Run, ports: list[PortCheck]) -> bool | None:
     if ports:
         return any(port.success for port in ports)
     if run.endpoint_probe_protocol:
-        return run.endpoint_avg_ms is not None and run.endpoint_error is None
+        if run.endpoint_error or (run.endpoint_loss_pct is not None and run.endpoint_loss_pct >= 100):
+            return False
+        if run.endpoint_avg_ms is not None:
+            return True
     return None
 
 
@@ -144,12 +147,36 @@ def quality_score(run: Run, hop: Hop | None, ports: list[PortCheck]) -> dict:
     score = 100.0
     reasons = []
 
-    if not run.success:
-        return {"score": 0, "grade": "Down", "reasons": [run.error or "probe failed"]}
-
     latency = run.endpoint_avg_ms if run.endpoint_avg_ms is not None else hop.avg_ms if hop else None
     jitter = run.endpoint_jitter_ms if run.endpoint_jitter_ms is not None else hop.stdev_ms if hop else None
     loss = run.endpoint_loss_pct if run.endpoint_loss_pct is not None else hop.loss_pct if hop else None
+
+    if latency is None and jitter is None and loss is None:
+        reachable = service_reachability(run, ports)
+        if reachable is False or (not run.success and reachable is not True):
+            errors = [
+                message
+                for message in (
+                    run.error,
+                    run.endpoint_error,
+                    *(port.error for port in ports if not port.success),
+                )
+                if message
+            ]
+            return {"score": 0, "grade": "Down", "reasons": errors or ["No probe responded"]}
+        return {
+            "score": None,
+            "grade": "Unknown",
+            "reasons": [
+                "Path probe failed, but a configured service responded"
+                if not run.success and reachable is True
+                else "No usable latency, jitter, or loss measurements"
+            ],
+        }
+
+    if not run.success:
+        score -= 12
+        reasons.append(f"path probe failed: {run.error or 'no MTR result'}")
 
     if latency is not None:
         if latency > 300:

@@ -17,6 +17,7 @@ class TargetConfig:
     tcp_ports: List[int] = field(default_factory=list)
     mtr_protocol: str | None = None
     mtr_port: int | None = None
+    tracepath_enabled: bool = False
     alert_latency_ms: float | None = None
     alert_jitter_ms: float | None = None
     alert_loss_pct: float | None = None
@@ -73,6 +74,7 @@ def load_config(path: str = CONFIG_PATH) -> AppConfig:
             tcp_ports=t.get("tcp_ports", []),
             mtr_protocol=t.get("mtr_protocol"),
             mtr_port=t.get("mtr_port"),
+            tracepath_enabled=t.get("tracepath_enabled", False),
             alert_latency_ms=t.get("alert_latency_ms"),
             alert_jitter_ms=t.get("alert_jitter_ms"),
             alert_loss_pct=t.get("alert_loss_pct"),

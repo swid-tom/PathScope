@@ -17,7 +17,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import text
 from starlette.requests import Request
 
@@ -71,6 +71,7 @@ PRIVATE_NETWORKS = (
 
 cfg = load_config()
 scheduler = None
+log = logging.getLogger("pathscope.main")
 
 
 class TargetCreate(BaseModel):
@@ -79,6 +80,7 @@ class TargetCreate(BaseModel):
     tcp_ports: List[int] = Field(default_factory=list)
     mtr_protocol: Optional[str] = Field(default=None, pattern="^(tcp|udp|icmp)$")
     mtr_port: Optional[int] = Field(default=None, ge=1, le=65535)
+    tracepath_enabled: bool = False
     alert_latency_ms: Optional[float] = Field(default=None, ge=0)
     alert_jitter_ms: Optional[float] = Field(default=None, ge=0)
     alert_loss_pct: Optional[float] = Field(default=None, ge=0, le=100)
@@ -94,6 +96,12 @@ class TargetCreate(BaseModel):
     @classmethod
     def validate_status_page_url(cls, value: str | None) -> str | None:
         return normalize_status_page_url(value)
+
+    @model_validator(mode="after")
+    def validate_tracepath_protocol(self):
+        if self.tracepath_enabled and (self.mtr_protocol or cfg.mtr_protocol) != "udp":
+            raise ValueError("tracepath sidecar is available only for targets using UDP MTR")
+        return self
 
 
 class RetentionSettings(BaseModel):
@@ -293,7 +301,7 @@ def _json_object(value: str | None) -> dict | None:
     try:
         parsed = json.loads(value)
     except ValueError:
-        log.error("Stored incident context is not valid JSON")
+        log.error("Stored JSON object is not valid JSON")
         return None
     return parsed if isinstance(parsed, dict) else None
 
@@ -342,6 +350,16 @@ def _classify_hop_network(host: Optional[str], asn: Optional[str]) -> tuple[str,
     return "reserved", "Reserved / non-public"
 
 
+def _endpoint_probe_status(run: Run) -> str:
+    if not run.endpoint_probe_protocol:
+        return "not_configured"
+    if run.endpoint_error or (run.endpoint_loss_pct is not None and run.endpoint_loss_pct >= 100):
+        return "down"
+    if run.endpoint_avg_ms is not None:
+        return "up"
+    return "unknown"
+
+
 @app.get("/api/targets")
 def api_targets(_auth: None = Depends(require_read_api_auth)):
     return [_target_to_dict(t) for t in cfg.targets]
@@ -364,6 +382,7 @@ def api_add_target(target: TargetCreate, _auth: None = Depends(require_admin_rea
         tcp_ports=tcp_ports,
         mtr_protocol=target.mtr_protocol,
         mtr_port=target.mtr_port,
+        tracepath_enabled=target.tracepath_enabled,
         alert_latency_ms=target.alert_latency_ms,
         alert_jitter_ms=target.alert_jitter_ms,
         alert_loss_pct=target.alert_loss_pct,
@@ -401,6 +420,7 @@ def api_update_target(host: str, target: TargetCreate, _auth: None = Depends(req
         tcp_ports=tcp_ports,
         mtr_protocol=target.mtr_protocol,
         mtr_port=target.mtr_port,
+        tracepath_enabled=target.tracepath_enabled,
         alert_latency_ms=target.alert_latency_ms,
         alert_jitter_ms=target.alert_jitter_ms,
         alert_loss_pct=target.alert_loss_pct,
@@ -475,10 +495,23 @@ def api_maintenance_prune(retention_days: int = Query(30, ge=1, le=3650), _auth:
     session = SessionLocal()
     try:
         cutoff = dt.datetime.utcnow() - dt.timedelta(days=retention_days)
-        run_ids = [run_id for (run_id,) in session.query(Run.id).filter(Run.timestamp < cutoff).all()]
-        deleted = _delete_runs_by_id(session, run_ids)
+        old_run_ids = session.query(Run.id).filter(Run.timestamp < cutoff)
+        session.query(Hop).filter(Hop.run_id.in_(old_run_ids)).delete(synchronize_session=False)
+        session.query(PortCheck).filter(PortCheck.run_id.in_(old_run_ids)).delete(
+            synchronize_session=False
+        )
+        deleted = session.query(Run).filter(Run.timestamp < cutoff).delete(synchronize_session=False)
+        deleted_alerts = (
+            session.query(AlertEvent)
+            .filter(AlertEvent.timestamp < cutoff)
+            .delete(synchronize_session=False)
+        )
         session.commit()
-        return {"deleted_runs": deleted, "retention_days": retention_days}
+        return {
+            "deleted_runs": deleted,
+            "deleted_alerts": deleted_alerts,
+            "retention_days": retention_days,
+        }
     except Exception:
         session.rollback()
         raise
@@ -499,6 +532,7 @@ def _delete_target_history(host: str) -> int:
     try:
         run_ids = [run_id for (run_id,) in session.query(Run.id).filter(Run.target == host).all()]
         deleted = _delete_runs_by_id(session, run_ids)
+        session.query(AlertEvent).filter(AlertEvent.target == host).delete(synchronize_session=False)
         session.commit()
         return deleted
     except Exception:
@@ -534,6 +568,7 @@ def _target_to_dict(target: TargetConfig) -> dict:
         "tcp_ports": target.tcp_ports,
         "mtr_protocol": target.mtr_protocol,
         "mtr_port": target.mtr_port,
+        "tracepath_enabled": target.tracepath_enabled,
         "alert_latency_ms": target.alert_latency_ms,
         "alert_jitter_ms": target.alert_jitter_ms,
         "alert_loss_pct": target.alert_loss_pct,
@@ -570,6 +605,8 @@ def _target_to_config(target: TargetConfig) -> dict:
         data["mtr_protocol"] = target.mtr_protocol
     if target.mtr_port is not None:
         data["mtr_port"] = target.mtr_port
+    if target.tracepath_enabled:
+        data["tracepath_enabled"] = True
     if target.alert_latency_ms is not None:
         data["alert_latency_ms"] = target.alert_latency_ms
     if target.alert_jitter_ms is not None:
@@ -609,38 +646,43 @@ def api_status(
         if not run:
             return {"status": "unknown", "status_text": "No data yet", "target": target}
 
-        if not run.success:
-            return {
-                "status": "red",
-                "status_text": run.error or "DNS/probe failure",
-                "target": target,
-                "timestamp": run.timestamp.isoformat() + "Z",
-            }
-
         last_hop = effective_path_hop(session, run.id)
-        avg_ms = last_hop.avg_ms if last_hop else None
-        loss_pct = last_hop.loss_pct if last_hop else None
-        jitter_ms = last_hop.stdev_ms if last_hop else None
+        avg_ms = run.endpoint_avg_ms if run.endpoint_avg_ms is not None else last_hop.avg_ms if last_hop else None
+        loss_pct = run.endpoint_loss_pct if run.endpoint_loss_pct is not None else last_hop.loss_pct if last_hop else None
+        jitter_ms = run.endpoint_jitter_ms if run.endpoint_jitter_ms is not None else last_hop.stdev_ms if last_hop else None
         ports = session.query(PortCheck).filter(PortCheck.run_id == run.id).all()
         reachable = service_reachability(run, ports)
         quality = quality_score(run, last_hop, ports)
         last_change = last_path_change(session, target)
 
-        status, reasons = classify_status(
-            avg_ms,
-            loss_pct,
-            reachable,
-            latency_warning_ms,
-            latency_critical_ms,
-            loss_warning_pct,
-            loss_critical_pct,
-        )
+        if avg_ms is None and loss_pct is None and reachable is None:
+            if run.success:
+                status, reasons = "unknown", ["No usable path or endpoint measurement"]
+            else:
+                status, reasons = "red", [run.error or "Path probe failed"]
+        else:
+            status, reasons = classify_status(
+                avg_ms,
+                loss_pct,
+                reachable,
+                latency_warning_ms,
+                latency_critical_ms,
+                loss_warning_pct,
+                loss_critical_pct,
+            )
+        if not run.success:
+            if reachable is True and status == "green":
+                status = "amber"
+            if run.error and run.error not in reasons:
+                reasons.append(f"Path probe failed: {run.error}")
 
         status_text = "OK" if status == "green" else "; ".join(reasons)
 
         return {
             "status": status,
             "status_text": status_text,
+            "mtr_status": "up" if run.success else "down",
+            "endpoint_status": _endpoint_probe_status(run),
             "target": target,
             "resolved_ip": run.resolved_ip,
             "reverse_dns_name": run.reverse_dns_name,
@@ -708,6 +750,9 @@ def api_latest(
                     "dns_sinkhole_range": run.dns_sinkhole_range,
                     "dns_ms": run.dns_ms,
                     "success": run.success,
+                    "mtr_status": "up" if run.success else "down",
+                    "endpoint_status": _endpoint_probe_status(run),
+                    "service_reachable": service_reachability(run, ports),
                     "error": run.error,
                     "hop_count": integer_hop_count(last_hop.hop_num) if last_hop else None,
                     "dest_avg_ms": last_hop.avg_ms if last_hop else None,
@@ -882,6 +927,7 @@ def api_runs(
                 "endpoint_avg_ms": r.endpoint_avg_ms,
                 "endpoint_loss_pct": r.endpoint_loss_pct,
                 "endpoint_jitter_ms": r.endpoint_jitter_ms,
+                "tracepath": _json_object(r.tracepath_json),
                 "incident_context": _json_object(r.incident_context_json),
             }
             for r in runs
@@ -972,6 +1018,7 @@ def api_run_hops(run_id: int, _auth: None = Depends(require_read_api_auth)):
             result.append({
                 "hop_num": hop.hop_num,
                 "host": hop.host,
+                "probe_source": hop.probe_source,
                 "loss_pct": hop.loss_pct,
                 "sent": hop.sent,
                 "last_ms": hop.last_ms,

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 from fastapi.security import HTTPBasicCredentials
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from starlette.requests import Request
 import yaml
@@ -26,9 +26,10 @@ from app.queries import (
     effective_path_hops,
     integer_hop_count,
     last_path_change,
+    quality_score,
     service_reachability,
 )
-from app.scheduler import _evaluate_alerts
+from app.scheduler import _evaluate_alerts, prune_old_data
 
 
 class CoreBehaviorTests(unittest.TestCase):
@@ -76,7 +77,9 @@ class CoreBehaviorTests(unittest.TestCase):
                 }
             self.assertIn("asn_source", hop_columns)
             self.assertIn("bgp_prefix", hop_columns)
+            self.assertIn("probe_source", hop_columns)
             self.assertIn("incident_context_json", run_columns)
+            self.assertIn("tracepath_json", run_columns)
         finally:
             legacy_engine.dispose()
 
@@ -108,7 +111,22 @@ class CoreBehaviorTests(unittest.TestCase):
         )
         self.assertTrue(service_reachability(run, []))
         self.assertIsNone(service_reachability(Run(success=True), []))
+        self.assertIsNone(
+            service_reachability(
+                Run(success=True, endpoint_probe_protocol="tcp/443"),
+                [],
+            )
+        )
         self.assertFalse(service_reachability(run, [PortCheck(success=False)]))
+
+    def test_sqlite_connections_enable_foreign_key_enforcement(self):
+        engine = create_engine("sqlite:///:memory:")
+        event.listen(engine, "connect", db._configure_sqlite)
+        try:
+            with engine.connect() as connection:
+                self.assertEqual(connection.exec_driver_sql("PRAGMA foreign_keys").scalar(), 1)
+        finally:
+            engine.dispose()
 
     def test_status_classification_distinguishes_unconfigured_services(self):
         status, reasons = classify_status(None, None, None, 150, 300, 2, 10)
@@ -199,8 +217,35 @@ class CoreBehaviorTests(unittest.TestCase):
                 _auth=None,
             )
 
-        self.assertEqual(result["status"], "green")
+        self.assertEqual(result["status"], "unknown")
         self.assertIsNone(result["service_reachable"])
+
+    def test_api_status_reports_path_failure_as_partial_when_endpoint_is_reachable(self):
+        run = self.add_run(
+            success=False,
+            error="MTR timed out",
+            endpoint_probe_protocol="tcp/443",
+            endpoint_avg_ms=20,
+            endpoint_loss_pct=0,
+            endpoint_jitter_ms=1,
+        )
+        self.session.commit()
+        session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
+
+        with patch.object(main, "SessionLocal", session_factory):
+            result = main.api_status(
+                target=run.target,
+                latency_warning_ms=150,
+                latency_critical_ms=300,
+                loss_warning_pct=2,
+                loss_critical_pct=10,
+                _auth=None,
+            )
+
+        self.assertEqual(result["status"], "amber")
+        self.assertEqual(result["mtr_status"], "down")
+        self.assertEqual(result["endpoint_status"], "up")
+        self.assertTrue(result["service_reachable"])
 
     def test_api_latest_includes_effective_metric_thresholds(self):
         run = self.add_run()
@@ -568,6 +613,146 @@ class CoreBehaviorTests(unittest.TestCase):
             for event in self.session.query(AlertEvent).order_by(AlertEvent.id.asc()).all()
         ]
         self.assertEqual(kinds, ["probe_failure", "probe_recovery"])
+
+    def test_metric_alerts_fire_on_threshold_crossing_and_recovery_only(self):
+        cfg = SimpleNamespace(
+            alert_enabled=True,
+            alert_webhook_url=None,
+            alert_latency_ms=250,
+            alert_jitter_ms=50,
+            alert_loss_pct=2,
+            alert_path_change=False,
+        )
+        target = TargetConfig(host="monitor.example", label="Monitor")
+        first = self.add_run(
+            endpoint_probe_protocol="tcp/443",
+            endpoint_avg_ms=300,
+            endpoint_jitter_ms=60,
+            endpoint_loss_pct=5,
+        )
+        _evaluate_alerts(self.session, cfg, target, first)
+        self.session.commit()
+
+        repeated = self.add_run(
+            endpoint_probe_protocol="tcp/443",
+            endpoint_avg_ms=320,
+            endpoint_jitter_ms=65,
+            endpoint_loss_pct=4,
+        )
+        _evaluate_alerts(self.session, cfg, target, repeated)
+        self.session.commit()
+
+        recovered = self.add_run(
+            endpoint_probe_protocol="tcp/443",
+            endpoint_avg_ms=100,
+            endpoint_jitter_ms=5,
+            endpoint_loss_pct=0,
+        )
+        _evaluate_alerts(self.session, cfg, target, recovered)
+        self.session.commit()
+
+        events = self.session.query(AlertEvent).order_by(AlertEvent.id.asc()).all()
+        self.assertEqual(
+            [event.kind for event in events],
+            [
+                "latency",
+                "jitter",
+                "loss",
+                "latency_recovery",
+                "jitter_recovery",
+                "loss_recovery",
+            ],
+        )
+        self.assertEqual(events[0].details and yaml.safe_load(events[0].details)["source"], "endpoint")
+
+    def test_endpoint_and_service_failure_transitions_alert_independently_of_mtr(self):
+        cfg = SimpleNamespace(
+            alert_enabled=True,
+            alert_webhook_url=None,
+            alert_latency_ms=250,
+            alert_jitter_ms=50,
+            alert_loss_pct=2,
+            alert_path_change=False,
+        )
+        target = TargetConfig(host="monitor.example", label="Monitor")
+        failed = self.add_run(
+            success=True,
+            endpoint_probe_protocol="tcp/443",
+            endpoint_error="connection refused",
+            endpoint_loss_pct=100,
+        )
+        self.session.add(
+            PortCheck(
+                run_id=failed.id,
+                protocol="tcp",
+                port=443,
+                success=False,
+                error="connection refused",
+            )
+        )
+        _evaluate_alerts(self.session, cfg, target, failed)
+        self.session.commit()
+
+        recovered = self.add_run(
+            success=True,
+            endpoint_probe_protocol="tcp/443",
+            endpoint_avg_ms=20,
+            endpoint_loss_pct=0,
+        )
+        self.session.add(
+            PortCheck(run_id=recovered.id, protocol="tcp", port=443, success=True, latency_ms=20)
+        )
+        _evaluate_alerts(self.session, cfg, target, recovered)
+        self.session.commit()
+
+        kinds = [
+            event.kind
+            for event in self.session.query(AlertEvent).order_by(AlertEvent.id.asc()).all()
+        ]
+        self.assertIn("endpoint_failure", kinds)
+        self.assertIn("endpoint_recovery", kinds)
+        self.assertIn("service_failure", kinds)
+        self.assertIn("service_recovery", kinds)
+
+    def test_quality_score_is_unknown_when_success_has_no_usable_metrics(self):
+        result = quality_score(self.add_run(), None, [])
+
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["grade"], "Unknown")
+
+    def test_automatic_prune_removes_child_rows_and_old_alerts(self):
+        now = dt.datetime.utcnow()
+        old_run = self.add_run(timestamp=now - dt.timedelta(days=2))
+        current_run = self.add_run(timestamp=now)
+        old_run_id = old_run.id
+        current_run_id = current_run.id
+        self.session.add_all(
+            [
+                Hop(run_id=old_run.id, hop_num=1, host="192.0.2.1"),
+                PortCheck(run_id=old_run.id, protocol="tcp", port=443, success=False),
+                AlertEvent(
+                    target=old_run.target,
+                    timestamp=now - dt.timedelta(days=2),
+                    severity="warning",
+                    kind="latency",
+                    message="old",
+                    run_id=old_run.id,
+                ),
+                Hop(run_id=current_run.id, hop_num=1, host="192.0.2.2"),
+            ]
+        )
+        self.session.commit()
+        session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
+
+        with patch("app.scheduler.SessionLocal", session_factory):
+            prune_old_data(SimpleNamespace(retention_days=1))
+
+        self.session.expire_all()
+        self.assertIsNone(self.session.get(Run, old_run_id))
+        self.assertEqual(self.session.query(Hop).filter(Hop.run_id == old_run_id).count(), 0)
+        self.assertEqual(self.session.query(PortCheck).filter(PortCheck.run_id == old_run_id).count(), 0)
+        self.assertEqual(self.session.query(AlertEvent).count(), 0)
+        self.assertIsNotNone(self.session.get(Run, current_run_id))
 
     def test_alert_count_only_counts_events_in_the_recent_window(self):
         now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)

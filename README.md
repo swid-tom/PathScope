@@ -18,14 +18,15 @@ Every 60s by default, each target runs:
 
 1. **DNS timing and resolved-IP tracking** using the system/local resolver, so internal DNS,
   VPN DNS, and split-horizon names can be monitored.
-2. **TCP/443 MTR path discovery** for hop-by-hop path, loss, latency, jitter/stdev, BGP origin ASN, announced prefix, and location enrichment.
-3. **Final-destination endpoint probe** via per-target TCP-connect or ICMP ping settings.
-4. **TCP connect checks** to configured target ports.
-5. **TLS handshake timing** with SNI, including certificate-expiry warning text.
-6. Optional **UDP STUN Binding Request** check when a target/port is confirmed to answer STUN.
-7. **Path-change detection** by comparing responsive-hop signatures between successful runs.
-8. **Baseline/anomaly context** against a configurable lookback window.
-9. **Alert event logging** for latency, jitter, loss, path changes, and deduplicated probe failure/recovery transitions, with optional webhook delivery.
+2. **MTR path discovery** for hop-by-hop path, loss, latency, jitter/stdev, BGP origin ASN, announced prefix, and location enrichment. If MTR reports an unanswered hop, a matching-protocol traceroute is run and responsive results fill only those same-numbered gaps.
+3. Optional **per-target tracepath sidecar** for UDP MTR targets, reporting independent UDP path-MTU and best-effort return-path asymmetry hints. It never replaces or modifies MTR hop metrics and does not apply the MTR DSCP/TOS marking.
+4. **Final-destination endpoint probe** via per-target TCP-connect or ICMP ping settings.
+5. **TCP connect checks** to configured target ports.
+6. **TLS handshake timing** with SNI, including certificate-expiry warning text.
+7. Optional **UDP STUN Binding Request** check when a target/port is confirmed to answer STUN.
+8. **Path-change detection** by comparing responsive-hop signatures between successful runs.
+9. **Baseline/anomaly context** against a configurable lookback window.
+10. **Alert event logging** for path changes, endpoint and service failures, threshold crossings and recoveries, with optional webhook delivery. Threshold alerts fire on state transitions rather than on every poll.
 
 Results are stored in SQLite (`data/monitor.db`) and shown in a FastAPI + Chart.js UI with:
 
@@ -48,7 +49,7 @@ Results are stored in SQLite (`data/monitor.db`) and shown in a FastAPI + Chart.
 - Alert history: `http://localhost:8000/alerts`
 - Event snapshots: `http://localhost:8000/events`
 
-The dashboard shows the four latest event summaries for the selected target and time window. Open **Events** for the saved snapshots and full context; path-change alerts link directly to their event. Alert cards use friendly names and summaries, with severity shown as a clear label; expand **Details** for measurements and path context. Hover over a dashboard alert to open its details inline or jump to that alert in history. The `/alerts` page keeps the logged alert history until you clear alerts or prune the database.
+The dashboard shows the four latest event summaries for the selected target and time window. Open **Events** for the saved snapshots and full context; path-change alerts link directly to their event. Alert cards use friendly names and summaries, with severity shown as a clear label; expand **Details** for measurements and path context. Hover over a dashboard alert to open its details inline or jump to that alert in history. The `/alerts` page keeps the logged alert history until you clear alerts or prune history; automatic retention pruning removes alerts older than the configured retention period.
 
 The dashboard auto-refreshes every 15 seconds without reloading the page. Each section is replaced in a single step and charts are updated in place, so the scroll position, selected target, and path-rail scroll are kept. Refreshes pause while the browser tab is hidden or a status card is being dragged, and run immediately when the tab becomes visible again.
 
@@ -64,13 +65,13 @@ Open **Options** in the page header to change the monitored target, time window,
 
 ## Quick start (native WSL/Linux recommended for path fidelity)
 
-`mtr` needs Linux networking/raw-socket behavior. For best path fidelity on Windows, run the app natively in WSL instead of rootless Podman.
+`mtr` and `traceroute` need Linux networking behavior. Tracepath is optional and does not require elevated privileges. For best path fidelity on Windows, run the app natively in WSL instead of rootless Podman.
 
 ```bash
 cd ~/Codes/PathScope
 cp config.example.yaml config.yaml
 sudo apt-get update
-sudo apt-get install -y mtr-tiny python3-full python3-venv python3-pip
+sudo apt-get install -y mtr-tiny traceroute iputils-tracepath python3-full python3-venv python3-pip
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --require-hashes -r requirements.txt
@@ -112,7 +113,7 @@ including secrets or private operational data in prompts, and assess generated d
 before adding them. See the [AI-assisted development guidance](.github/copilot-instructions.md).
 
 ## Docker / Podman notes
-`mtr` needs raw-socket privileges, so this is packaged for Linux/Docker (works fine on
+`mtr` and traceroute need raw-socket privileges, while the optional tracepath sidecar does not. This is packaged for Linux/Docker (works fine on
 Windows via Docker Desktop for basic use):
 
 ```bash
@@ -121,7 +122,7 @@ docker compose up --build -d
 
 Then open [http://localhost:8000](http://localhost:8000)
 
-Rootless Podman can run the web app, but MTR path discovery may collapse to only the destination hop or fail raw-socket access depending on network mode. For a production utility VM, either run natively under systemd with a low-privilege user and capabilities, or use a rootful/container setup that preserves MTR behavior.
+Rootless Podman can run the web app, but MTR/traceroute path discovery may collapse to only the destination hop or fail raw-socket access depending on network mode. Traceroute is a best-effort gap filler, not a guarantee: routers may filter or rate-limit its probes. The tracepath sidecar is UDP-only; its MTU and asymmetry hints are kept separate because its route may differ from MTR's.
 
 On first startup, the container copies `config.example.yaml` to `config.yaml` in the
 checkout if the file is missing. Admin changes are saved to that host file, which is local
@@ -135,10 +136,12 @@ the same page. Until you do, keep PathScope on your own computer or trusted netw
 Use `/admin` for routine changes:
 
 - add/edit/delete targets
+- optionally collect a separate UDP tracepath sidecar for targets using UDP MTR
 - optionally delete target history when removing a target
 - set per-target alert thresholds
 - set per-target endpoint probe mode/count/port
-- prune old history
+- optionally enable the independent tracepath UDP sidecar for UDP MTR targets
+- prune old run and alert history
 - compact/VACUUM the SQLite database
 
 Changes made in Admin are persisted back to `config.yaml` and scheduled immediately.
@@ -187,15 +190,22 @@ Per-target overrides can be set from `/admin` or directly in YAML:
   endpoint_probe_protocol: tcp
   endpoint_probe_count: 5
   endpoint_probe_port: 443
+  # Optional UDP tracepath PMTU/asymmetry sidecar; only runs with mtr_protocol: udp.
+  tracepath_enabled: false
   # Optional Statuspage-compatible JSON summary URL, checked only on an incident.
   status_page_url: null
 ```
 
+To collect the optional tracepath sidecar for a target, set its effective MTR
+protocol to `udp` and set `tracepath_enabled: true`. Tracepath sends an independent
+UDP probe to the MTR port; it does not apply the target's DSCP/TOS marking.
+
 ### Path change context
 
-The dashboard records a context snapshot when a path changes or a DNS/MTR,
-endpoint, or configured TCP/TLS service check newly fails (or endpoint loss
-appears). It includes local probe evidence, RIPEstat BGPlay
+The dashboard records a context snapshot when a path changes, endpoint loss or
+failure begins, a latency/jitter/loss threshold is first crossed, or a configured
+service check fails or recovers. A single snapshot includes the endpoint and path
+metrics, threshold values, and any simultaneous triggers. It includes local probe evidence, RIPEstat BGPlay
 updates for the destination's BGP prefix, and RIPEstat RPKI validation for its
 origin ASN. When a status-page URL is not configured, PathScope checks a small
 set of known provider mappings and a conventional `status.<domain>` endpoint for
@@ -234,7 +244,8 @@ Each run's snapshot is included in `GET /api/runs` as `incident_context`; the
 - `GET /api/summary?target=&window=1h|24h|7d|30d|custom` — time series for charts
 - `GET /api/runs?target=&window=&limit=` — raw run list
 - `GET /api/incident-context?target=&window=` — latest path/probe event context in the selected window
-- `GET /api/runs/{id}/hops` — full hop-by-hop path for one run
+- `GET /api/runs/{id}/hops` — full hop-by-hop path for one run, including whether each hop came from MTR or traceroute fallback
+- `GET /api/runs?target=...` includes optional per-run tracepath sidecar metadata for targets with `tracepath_enabled: true` and UDP MTR selected.
 - `GET /api/export.csv?target=&window=` — CSV export for reports
 
 Custom windows use ISO datetimes:

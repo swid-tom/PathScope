@@ -4,6 +4,7 @@ targets:
     tcp_ports: []
     mtr_protocol: tcp
     mtr_port: 443
+    tracepath_enabled: false
     alert_latency_ms: 250.0
     alert_jitter_ms: 50.0
     alert_loss_pct: 2.0

@@ -436,7 +436,16 @@ def collect_incident_context(
 
     local_failure = any(
         reason in trigger_reasons
-        for reason in ("dns_failure", "mtr_failure", "endpoint_failure", "endpoint_loss", "service_failure")
+        for reason in (
+            "dns_failure",
+            "mtr_failure",
+            "endpoint_failure",
+            "endpoint_loss",
+            "service_failure",
+            "latency_threshold",
+            "jitter_threshold",
+            "loss_threshold",
+        )
     )
     active_status_incidents = context["status_page"].get("active_incidents", [])
     provider_reports_issue = str(context["status_page"].get("indicator") or "").lower() in {
