@@ -3,10 +3,33 @@
 <head>
   <meta charset="UTF-8" />
   <title>PathScope Admin</title>
-  <link rel="stylesheet" href="/static/style.css?v=tracepath-sidecar-1" />
+  <link rel="stylesheet" href="/static/style.css?v=alert-detail-compact-1" />
   <script src="/static/theme.js?v=compact-header-1" defer></script>
 </head>
 <body data-password-change-required="{{ 'true' if password_change_required else 'false' }}">
+  <details class="header-menu dashboard-side-menu">
+    <summary aria-label="Toggle administration menu" title="Administration menu">
+      <span class="dashboard-menu-chevron" aria-hidden="true"></span>
+    </summary>
+    <div class="header-menu-panel">
+      <section class="menu-section">
+        <h2>Appearance</h2>
+        <label class="theme-control" title="Full mode shifts from deep navy at night to a lighter blue-toned palette in daytime, using your local time.">
+          Theme
+          <select id="themeSelect" aria-label="Color theme">
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <option value="full">Full</option>
+          </select>
+        </label>
+      </section>
+      <nav class="menu-actions" aria-label="Administration navigation">
+        <a class="button-link" href="/">Dashboard</a>
+        <a class="button-link" href="/events">Events</a>
+        <button id="helpBtn" type="button">Quick help</button>
+      </nav>
+    </div>
+  </details>
   <header>
     <div class="brand-group">
       <a class="logo-link" href="/" aria-label="Return to PathScope dashboard">
@@ -15,29 +38,6 @@
       <div class="brand-block">
         <div class="app-subtitle">Administration</div>
       </div>
-    </div>
-    <div class="controls">
-      <details class="header-menu">
-        <summary aria-label="Open menu">Menu <span aria-hidden="true">⌄</span></summary>
-        <div class="header-menu-panel">
-          <section class="menu-section">
-            <h2>Appearance</h2>
-            <label class="theme-control" title="Full mode shifts from deep navy at night to a lighter blue-toned palette in daytime, using your local time.">
-              Theme
-              <select id="themeSelect" aria-label="Color theme">
-                <option value="dark">Dark</option>
-                <option value="light">Light</option>
-                <option value="full">Full</option>
-              </select>
-            </label>
-          </section>
-          <nav class="menu-actions" aria-label="Administration navigation">
-            <a class="button-link" href="/">Dashboard</a>
-            <a class="button-link" href="/events">Events</a>
-            <button id="helpBtn" type="button">Quick help</button>
-          </nav>
-        </div>
-      </details>
     </div>
   </header>
 
@@ -194,7 +194,7 @@
         <div><code>GET /api/latest</code><span>Current status for all targets; drives dashboard cards.</span></div>
         <div><code>GET /api/status?target=&lt;host&gt;</code><span>Compact single-target status for external monitoring integrations.</span></div>
         <div><code>GET /api/summary?target=&lt;host&gt;&amp;window=24h</code><span>Chart time series for latency, jitter, loss, endpoint RTT/loss.</span></div>
-        <div><code>GET /api/runs?target=&lt;host&gt;&amp;window=1h&amp;limit=10</code><span>Recent probe runs, including optional separate tracepath UDP results.</span></div>
+        <div><code>GET /api/runs?target=&lt;host&gt;&amp;window=1h&amp;limit=10&amp;at=&lt;time&gt;</code><span>Recent probe runs; optional at selects the latest run at or before a point in time.</span></div>
         <div><code>GET /api/runs/{id}/hops</code><span>Hop-by-hop MTR data for a run.</span></div>
         <div><code>GET /api/export.csv?target=&lt;host&gt;&amp;window=24h</code><span>CSV export matching the selected target/window.</span></div>
         <div><code>GET /api/alerts?limit=100</code><span>Logged alert events with expandable details.</span></div>

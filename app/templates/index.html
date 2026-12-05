@@ -4,11 +4,60 @@
   <meta charset="UTF-8" />
   <title>PathScope — Network Path &amp; Edge Monitor</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-  <link rel="stylesheet" href="/static/style.css?v=tracepath-sidecar-1" />
+  <link rel="stylesheet" href="/static/style.css?v=alert-detail-compact-1" />
   <script src="/static/theme.js?v=compact-header-1" defer></script>
 </head>
 <body>
-  <header>
+  <details class="header-menu dashboard-side-menu">
+    <summary aria-label="Toggle dashboard menu" title="Dashboard menu">
+      <span class="dashboard-menu-chevron" aria-hidden="true"></span>
+    </summary>
+    <div class="header-menu-panel">
+      <section class="menu-section">
+        <h2>Monitoring</h2>
+        <label>Target:
+          <select id="targetSelect">
+            {% for t in targets %}
+            <option value="{{ t.host }}">{{ t.label }} ({{ t.host }})</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Window:
+          <select id="windowSelect">
+            <option value="1h">Last 1 hour</option>
+            <option value="24h" selected>Last 24 hours</option>
+            <option value="7d">Last 7 days</option>
+            <option value="30d">Last 30 days</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+        <div id="customWindowControls" class="custom-window hidden">
+          <label>Start:<input id="customStart" type="datetime-local" step="1" /></label>
+          <label>End:<input id="customEnd" type="datetime-local" step="1" /></label>
+          <button id="applyCustomWindow" type="button">Apply</button>
+        </div>
+      </section>
+      <section class="menu-section">
+        <h2>Appearance</h2>
+        <label class="theme-control" title="Full mode shifts from deep navy at night to a lighter blue-toned palette in daytime, using your local time.">
+          Theme
+          <select id="themeSelect" aria-label="Color theme">
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <option value="full">Full</option>
+          </select>
+        </label>
+      </section>
+      <nav class="menu-actions" aria-label="Dashboard actions">
+        <button id="exportBtn" type="button">Export CSV</button>
+        <a class="button-link" href="/events">Events</a>
+        <a class="button-link" href="/admin">Admin</a>
+        <button id="helpBtn" type="button">Quick help</button>
+      </nav>
+    </div>
+  </details>
+  <div class="dashboard-sticky-shell">
+  <header class="dashboard-header">
     <div class="brand-group">
       <a class="logo-link" href="/" aria-label="Return to PathScope dashboard">
         <img class="app-logo" src="/static/pathscope-logo.svg?v=1" alt="PathScope" />
@@ -17,59 +66,22 @@
         <div class="app-subtitle">Network Path &amp; Edge Monitor</div>
       </div>
     </div>
-    <div class="controls">
-      <a class="button-link header-alerts-link" href="/alerts" title="Alerts from the last 30 minutes">
-        Alerts
-        <span id="recentAlertCount" class="header-alert-count" aria-label="0 alerts in the last 30 minutes" aria-live="polite">0</span>
-      </a>
-      <details class="header-menu">
-        <summary aria-label="Open menu">Menu <span aria-hidden="true">⌄</span></summary>
-        <div class="header-menu-panel">
-          <section class="menu-section">
-            <h2>Monitoring</h2>
-            <label>Target:
-              <select id="targetSelect">
-                {% for t in targets %}
-                <option value="{{ t.host }}">{{ t.label }} ({{ t.host }})</option>
-                {% endfor %}
-              </select>
-            </label>
-            <label>Window:
-              <select id="windowSelect">
-                <option value="1h">Last 1 hour</option>
-                <option value="24h" selected>Last 24 hours</option>
-                <option value="7d">Last 7 days</option>
-                <option value="30d">Last 30 days</option>
-                <option value="custom">Custom</option>
-              </select>
-            </label>
-            <div id="customWindowControls" class="custom-window hidden">
-              <label>Start:<input id="customStart" type="datetime-local" step="1" /></label>
-              <label>End:<input id="customEnd" type="datetime-local" step="1" /></label>
-              <button id="applyCustomWindow" type="button">Apply</button>
-            </div>
-          </section>
-          <section class="menu-section">
-            <h2>Appearance</h2>
-            <label class="theme-control" title="Full mode shifts from deep navy at night to a lighter blue-toned palette in daytime, using your local time.">
-              Theme
-              <select id="themeSelect" aria-label="Color theme">
-                <option value="dark">Dark</option>
-                <option value="light">Light</option>
-                <option value="full">Full</option>
-              </select>
-            </label>
-          </section>
-          <nav class="menu-actions" aria-label="Dashboard actions">
-            <button id="exportBtn" type="button">Export CSV</button>
-            <a class="button-link" href="/events">Events</a>
-            <a class="button-link" href="/admin">Admin</a>
-            <button id="helpBtn" type="button">Quick help</button>
-          </nav>
-        </div>
-      </details>
-    </div>
   </header>
+  <section id="recentAlertsSection" class="alerts-section recent-alerts-section" aria-label="Recent alerts">
+    <div class="alerts-ticker-row">
+      <button id="toggleAlertsBtn" class="alerts-ticker-toggle" type="button" aria-expanded="false" aria-controls="alertsList">
+        <span class="alerts-ticker-label">Recent alerts</span>
+        <span id="recentTickerAlertCount" class="alerts-ticker-count" aria-live="polite">0</span>
+        <span id="alertsTickerViewport" class="alerts-ticker-viewport" aria-hidden="true">
+          <span id="alertsTickerTrack" class="alerts-ticker-track"></span>
+        </span>
+        <span id="alertsToggleLabel" class="alerts-toggle-label">Expand</span>
+      </button>
+      <a class="alerts-ticker-history-link" href="/alerts" title="Open full alert history">Alerts</a>
+    </div>
+    <div id="alertsList" class="alerts-list minimized"></div>
+  </section>
+  </div>
 
   <aside id="helpDrawer" class="help-drawer" aria-hidden="true">
     <div class="help-drawer-header">
@@ -129,16 +141,6 @@
   </div>
   <section id="statusCards" class="cards"></section>
 
-  <section class="alerts-section">
-    <div class="section-heading compact-heading">
-      <h2>Recent alerts</h2>
-      <div class="alert-heading-actions">
-        <button id="toggleAlertsBtn" type="button" aria-expanded="true">Minimize</button>
-      </div>
-    </div>
-    <div id="alertsList" class="alerts-list"></div>
-  </section>
-
   <section class="incident-context-section">
     <div class="section-heading compact-heading">
       <h2>Recent path &amp; probe events</h2>
@@ -153,12 +155,28 @@
     <div class="chart-section-heading">
       <div>
         <h2>Destination latency &amp; loss over time</h2>
-        <p class="chart-range-hint">Drag to zoom; then drag the vertical marker to show target-card data at that time.</p>
+        <p class="chart-range-hint">Drag across the chart to zoom. Use the bright time marker or its slider to inspect a moment; the path view follows the latest route at or before it. Pan the zoomed window with the navigator.</p>
       </div>
       <button id="resetChartZoomBtn" class="chart-zoom-reset hidden" type="button">Reset zoom</button>
     </div>
     <div class="chart-frame chart-frame-large">
       <canvas id="latencyChart" aria-label="Destination metrics over time. Drag to zoom to a range, then drag the vertical marker to inspect target-card data at a time."></canvas>
+    </div>
+    <div id="chartNavigation" class="chart-navigation">
+      <div class="chart-inspector">
+        <label for="chartCursorSlider">Inspect point in time</label>
+        <input id="chartCursorSlider" type="range" min="0" max="0" value="0" disabled aria-label="Select a point in time on the latency chart" />
+        <output id="chartCursorLabel" for="chartCursorSlider">No chart data</output>
+      </div>
+      <div id="chartPanControls" class="chart-pan-controls hidden">
+        <button id="chartPanBack" type="button" aria-label="Pan chart window earlier" title="Move the selected time window earlier">◀</button>
+        <div class="chart-pan-slider">
+          <label for="chartPanSlider">Pan zoomed window</label>
+          <input id="chartPanSlider" type="range" min="0" max="1000" value="0" aria-label="Move the selected chart time window" />
+          <div class="chart-pan-range"><span id="chartPanStartLabel"></span><span id="chartPanEndLabel"></span></div>
+        </div>
+        <button id="chartPanForward" type="button" aria-label="Pan chart window later" title="Move the selected time window later">▶</button>
+      </div>
     </div>
   </section>
 
@@ -178,7 +196,10 @@
 
   <section>
     <div class="section-heading">
-      <h2>Latest path (MTR + traceroute fallback)</h2>
+      <div>
+        <h2>Latest path (MTR + traceroute fallback)</h2>
+        <p id="pathSnapshotNote" class="chart-range-hint">Latest path in the selected window.</p>
+      </div>
       <div class="path-heading-controls">
         <label class="inline-check"><input id="showUnknownHops" type="checkbox" /> Show ??? hops</label>
       </div>
@@ -200,6 +221,6 @@
 
     <script src="/static/alert-details.js?v=health-transitions-1"></script>
     <script src="/static/incident-context.js?v=health-transitions-1"></script>
-    <script src="/static/dashboard.js?v=health-transitions-1"></script>
+    <script src="/static/dashboard.js?v=side-menu-1"></script>
 </body>
 </html>

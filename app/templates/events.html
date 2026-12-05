@@ -3,10 +3,44 @@
 <head>
   <meta charset="UTF-8" />
   <title>PathScope Events</title>
-  <link rel="stylesheet" href="/static/style.css?v=event-history-1" />
+  <link rel="stylesheet" href="/static/style.css?v=alert-detail-compact-1" />
   <script src="/static/theme.js?v=compact-header-1" defer></script>
 </head>
 <body>
+  <details class="header-menu dashboard-side-menu">
+    <summary aria-label="Toggle event menu" title="Event menu">
+      <span class="dashboard-menu-chevron" aria-hidden="true"></span>
+    </summary>
+    <div class="header-menu-panel">
+      <section class="menu-section">
+        <h2>Events</h2>
+        <label>Limit:
+          <select id="eventLimit">
+            <option value="50">50</option>
+            <option value="100">100</option>
+            <option value="250">250</option>
+            <option value="500" selected>500</option>
+          </select>
+        </label>
+      </section>
+      <section class="menu-section">
+        <h2>Appearance</h2>
+        <label class="theme-control" title="Full mode shifts from deep navy at night to a lighter blue-toned palette in daytime, using your local time.">
+          Theme
+          <select id="themeSelect" aria-label="Color theme">
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <option value="full">Full</option>
+          </select>
+        </label>
+      </section>
+      <nav class="menu-actions" aria-label="Event navigation">
+        <a class="button-link" href="/">Dashboard</a>
+        <a class="button-link" href="/alerts">Alerts</a>
+        <a class="button-link" href="/admin">Admin</a>
+      </nav>
+    </div>
+  </details>
   <header>
     <div class="brand-group">
       <a class="logo-link" href="/" aria-label="Return to PathScope dashboard">
@@ -15,40 +49,6 @@
       <div class="brand-block">
         <div class="app-subtitle">Event History</div>
       </div>
-    </div>
-    <div class="controls">
-      <details class="header-menu">
-        <summary aria-label="Open menu">Menu <span aria-hidden="true">⌄</span></summary>
-        <div class="header-menu-panel">
-          <section class="menu-section">
-            <h2>Events</h2>
-            <label>Limit:
-              <select id="eventLimit">
-                <option value="50">50</option>
-                <option value="100">100</option>
-                <option value="250">250</option>
-                <option value="500" selected>500</option>
-              </select>
-            </label>
-          </section>
-          <section class="menu-section">
-            <h2>Appearance</h2>
-            <label class="theme-control" title="Full mode shifts from deep navy at night to a lighter blue-toned palette in daytime, using your local time.">
-              Theme
-              <select id="themeSelect" aria-label="Color theme">
-                <option value="dark">Dark</option>
-                <option value="light">Light</option>
-                <option value="full">Full</option>
-              </select>
-            </label>
-          </section>
-          <nav class="menu-actions" aria-label="Event navigation">
-            <a class="button-link" href="/">Dashboard</a>
-            <a class="button-link" href="/alerts">Alerts</a>
-            <a class="button-link" href="/admin">Admin</a>
-          </nav>
-        </div>
-      </details>
     </div>
   </header>
 

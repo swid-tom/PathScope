@@ -37,7 +37,8 @@ Results are stored in SQLite (`data/monitor.db`) and shown in a FastAPI + Chart.
 - hop-count/path stability chart
 - custom time windows
 - drag-to-select zoom on the destination latency chart; zoomed ranges also filter the hop-count chart, path view, and CSV export
-- draggable time marker on the zoomed latency chart to show each target card's latest recorded state at or before the selected time
+- a high-contrast, draggable chart marker and time slider to inspect target-card state and the latest path at or before a selected point
+- a bottom range navigator with step buttons to pan a zoomed time window backward and forward
 - horizontal path visualization
 - latest hop table with ET run timestamp and a network/ISP classification column
 - CSV export
@@ -49,7 +50,7 @@ Results are stored in SQLite (`data/monitor.db`) and shown in a FastAPI + Chart.
 - Alert history: `http://localhost:8000/alerts`
 - Event snapshots: `http://localhost:8000/events`
 
-The dashboard shows the four latest event summaries for the selected target and time window. Open **Events** for the saved snapshots and full context; path-change alerts link directly to their event. Alert cards use friendly names and summaries, with severity shown as a clear label; expand **Details** for measurements and path context. Hover over a dashboard alert to open its details inline or jump to that alert in history. The `/alerts` page keeps the logged alert history until you clear alerts or prune history; automatic retention pruning removes alerts older than the configured retention period.
+The dashboard shows the four latest event summaries for the selected target and time window. Open **Events** for the saved snapshots and full context; path-change alerts link directly to their event. Recent alerts appear as a scrolling ticker beneath the sticky header, with a shortcut to full alert history; expand it to access each alert's **View alert**, **View event** (when available), and **Details** actions. The `/alerts` page keeps the logged alert history until you clear alerts or prune history; automatic retention pruning removes alerts older than the configured retention period.
 
 The dashboard auto-refreshes every 15 seconds without reloading the page. Each section is replaced in a single step and charts are updated in place, so the scroll position, selected target, and path-rail scroll are kept. Refreshes pause while the browser tab is hidden or a status card is being dragged, and run immediately when the tab becomes visible again.
 
@@ -59,7 +60,7 @@ The latest-path table includes the BGP origin ASN and announced prefix for globa
 
 ## Appearance
 
-Open **Options** in the page header to change the monitored target, time window, theme, or page actions. Choose **Dark**, **Light**, or **Full**; your choice is saved in this browser and shared across the Dashboard, Admin, Alerts, and Events pages.
+Use the arrow tab on the left edge to open the menu for page controls and navigation. Choose **Dark**, **Light**, or **Full** for the theme; your choice is saved in this browser and shared across the Dashboard, Admin, Alerts, and Events pages.
 
 **Full** gradually shifts from deep navy at night to a lighter blue-toned palette in daytime, then dims toward evening, using the browser's local time. It keeps foreground text high-contrast throughout. The theme refreshes periodically and when a background tab becomes active.
 
@@ -242,7 +243,7 @@ Each run's snapshot is included in `GET /api/runs` as `incident_context`; the
 - `POST /api/maintenance/prune?retention_days=30` — prune old run history
 - `POST /api/maintenance/vacuum` — compact SQLite DB/WAL
 - `GET /api/summary?target=&window=1h|24h|7d|30d|custom` — time series for charts
-- `GET /api/runs?target=&window=&limit=` — raw run list
+- `GET /api/runs?target=&window=&limit=&at=` — raw run list; `at` returns runs at or before a selected snapshot time
 - `GET /api/incident-context?target=&window=` — latest path/probe event context in the selected window
 - `GET /api/runs/{id}/hops` — full hop-by-hop path for one run, including whether each hop came from MTR or traceroute fallback
 - `GET /api/runs?target=...` includes optional per-run tracepath sidecar metadata for targets with `tracepath_enabled: true` and UDP MTR selected.

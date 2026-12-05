@@ -898,11 +898,15 @@ def api_runs(
     limit: int = Query(200, ge=1, le=5000),
     start: Optional[str] = None,
     end: Optional[str] = None,
+    at: Optional[str] = None,
     _auth: None = Depends(require_read_api_auth),
 ):
     session = SessionLocal()
     try:
         since, until = _time_range(window, start, end)
+        snapshot_at = _parse_client_datetime(at)
+        if snapshot_at is not None and (until is None or snapshot_at < until):
+            until = snapshot_at
         query = session.query(Run).filter(Run.target == target, Run.timestamp >= since)
         if until is not None:
             query = query.filter(Run.timestamp <= until)

@@ -316,6 +316,27 @@ class CoreBehaviorTests(unittest.TestCase):
         self.assertEqual(result[0]["endpoint_avg_ms"], 12)
         self.assertEqual(result[0]["dest_avg_ms"], 10)
 
+    def test_api_runs_can_select_latest_run_at_or_before_requested_time(self):
+        earlier = self.add_run(timestamp=dt.datetime(2026, 1, 1))
+        later = self.add_run(timestamp=dt.datetime(2026, 1, 2))
+        self.session.commit()
+        session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
+
+        with patch.object(main, "SessionLocal", session_factory):
+            runs = main.api_runs(
+                target=earlier.target,
+                window="custom",
+                start="2025-12-31T00:00:00Z",
+                end="2026-01-03T00:00:00Z",
+                at="2026-01-01T12:00:00Z",
+                limit=1,
+                _auth=None,
+            )
+
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["id"], earlier.id)
+        self.assertNotEqual(runs[0]["id"], later.id)
+
     def test_tier1_provider_lookup_requires_an_exact_asn_match(self):
         self.assertEqual(main._tier1_provider_for_asn("AS174 Cogent Communications"), "Cogent Communications")
         self.assertEqual(main._tier1_provider_for_asn("as1299 Arelion"), "Arelion")

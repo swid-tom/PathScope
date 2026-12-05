@@ -5,6 +5,15 @@ const customStart = document.getElementById("customStart");
 const customEnd = document.getElementById("customEnd");
 const applyCustomWindow = document.getElementById("applyCustomWindow");
 const resetChartZoomBtn = document.getElementById("resetChartZoomBtn");
+const chartNavigation = document.getElementById("chartNavigation");
+const chartCursorSlider = document.getElementById("chartCursorSlider");
+const chartCursorLabel = document.getElementById("chartCursorLabel");
+const chartPanControls = document.getElementById("chartPanControls");
+const chartPanSlider = document.getElementById("chartPanSlider");
+const chartPanBack = document.getElementById("chartPanBack");
+const chartPanForward = document.getElementById("chartPanForward");
+const chartPanStartLabel = document.getElementById("chartPanStartLabel");
+const chartPanEndLabel = document.getElementById("chartPanEndLabel");
 const historicalSnapshotNotice = document.getElementById("historicalSnapshotNotice");
 const historicalSnapshotTime = document.getElementById("historicalSnapshotTime");
 const returnLiveSnapshotBtn = document.getElementById("returnLiveSnapshotBtn");
@@ -16,11 +25,16 @@ const helpBackdrop = document.getElementById("helpBackdrop");
 const showUnknownHops = document.getElementById("showUnknownHops");
 const statusCards = document.getElementById("statusCards");
 const alertsList = document.getElementById("alertsList");
+const recentAlertsSection = document.getElementById("recentAlertsSection");
+const alertsTickerViewport = document.getElementById("alertsTickerViewport");
+const alertsTickerTrack = document.getElementById("alertsTickerTrack");
 const toggleAlertsBtn = document.getElementById("toggleAlertsBtn");
-const recentAlertCount = document.getElementById("recentAlertCount");
+const alertsToggleLabel = document.getElementById("alertsToggleLabel");
+const recentTickerAlertCount = document.getElementById("recentTickerAlertCount");
 const incidentContext = document.getElementById("incidentContext");
 const pathViz = document.getElementById("pathViz");
 const pathHoverDetails = document.getElementById("pathHoverDetails");
+const pathSnapshotNote = document.getElementById("pathSnapshotNote");
 const unknownHopsStatus = document.getElementById("unknownHopsStatus");
 const hopsTableBody = document.querySelector("#hopsTable tbody");
 const tracepathPanel = document.getElementById("tracepathPanel");
@@ -32,13 +46,16 @@ let chartPoints = [];
 let chartSelection = null;
 let chartCursorTimestamp = null;
 let chartCursorDrag = null;
+let chartSliderInteracting = false;
+let chartPanInteracting = false;
 let chartZoomReturnRange = null;
 let recentAlerts = [];
 let latestHopRecords = [];
 let latestHopRunTimestamp = null;
 let latestTracepath = null;
+let latestHopsRequestId = 0;
 const expandedRecentAlertIds = new Set();
-let alertsMinimized = false;
+let alertsMinimized = true;
 let draggedTarget = null;
 let cardDragMoved = false;
 
@@ -205,6 +222,117 @@ function dateToLocalInputValue(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+function selectedChartRangeBounds() {
+  const now = Date.now();
+  if (windowSelect.value === "custom") {
+    return {
+      start: customStart.value ? new Date(customStart.value).getTime() : now - 60 * 60 * 1000,
+      end: customEnd.value ? new Date(customEnd.value).getTime() : now,
+    };
+  }
+  const durations = { "1h": 60, "24h": 24 * 60, "7d": 7 * 24 * 60, "30d": 30 * 24 * 60 };
+  return {
+    start: now - (durations[windowSelect.value] || 60) * 60 * 1000,
+    end: now,
+  };
+}
+
+function nearestChartIndex(timestamp) {
+  if (!chartPoints.length) return -1;
+  let low = 0;
+  let high = chartPoints.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (chartPoints[middle] < timestamp) low = middle + 1;
+    else high = middle;
+  }
+  if (low > 0 && Math.abs(chartPoints[low - 1] - timestamp) <= Math.abs(chartPoints[low] - timestamp)) {
+    return low - 1;
+  }
+  return low;
+}
+
+function updateChartNavigation() {
+  const hasPoints = chartPoints.length > 0;
+  chartNavigation.classList.toggle("hidden", !hasPoints);
+  chartCursorSlider.disabled = !hasPoints;
+  chartCursorSlider.max = String(Math.max(0, chartPoints.length - 1));
+  if (hasPoints) {
+    const selectedIndex = chartCursorTimestamp === null
+      ? chartPoints.length - 1
+      : nearestChartIndex(chartCursorTimestamp);
+    chartCursorSlider.value = String(Math.max(0, selectedIndex));
+    chartCursorLabel.value = chartCursorTimestamp === null
+      ? "Drag the chart or slider to inspect a time"
+      : fmtEastern(new Date(chartCursorTimestamp).toISOString());
+  } else {
+    chartCursorLabel.value = "No chart data";
+  }
+
+  const zoom = chartZoomReturnRange;
+  const currentStart = new Date(customStart.value).getTime();
+  const currentEnd = new Date(customEnd.value).getTime();
+  const currentDuration = currentEnd - currentStart;
+  const canPan = Boolean(
+    zoom
+    && chartPoints.length > 1
+    && Number.isFinite(zoom.baseStart)
+    && Number.isFinite(zoom.baseEnd)
+    && zoom.baseEnd - zoom.baseStart > currentDuration + 1000
+  );
+  chartPanControls.classList.toggle("hidden", !canPan);
+  if (!canPan) return;
+
+  const windowDuration = Math.max(1000, currentEnd - currentStart);
+  const maxStart = Math.max(zoom.baseStart, zoom.baseEnd - windowDuration);
+  const progress = maxStart === zoom.baseStart
+    ? 0
+    : Math.round(((currentStart - zoom.baseStart) / (maxStart - zoom.baseStart)) * 1000);
+  chartPanSlider.value = String(Math.max(0, Math.min(1000, progress)));
+  chartPanStartLabel.textContent = fmtEastern(new Date(zoom.baseStart).toISOString());
+  chartPanEndLabel.textContent = fmtEastern(new Date(zoom.baseEnd).toISOString());
+  chartPanBack.disabled = currentStart <= zoom.baseStart + 1000;
+  chartPanForward.disabled = currentStart >= maxStart - 1000;
+}
+
+async function setChartWindowStart(startTimestamp) {
+  if (!chartZoomReturnRange) return;
+  const duration = Math.max(
+    1000,
+    new Date(customEnd.value).getTime() - new Date(customStart.value).getTime()
+  );
+  const maxStart = Math.max(chartZoomReturnRange.baseStart, chartZoomReturnRange.baseEnd - duration);
+  const start = Math.max(chartZoomReturnRange.baseStart, Math.min(maxStart, startTimestamp));
+  customStart.value = dateToLocalInputValue(new Date(start));
+  customEnd.value = dateToLocalInputValue(new Date(start + duration));
+  if (chartCursorTimestamp !== null) {
+    chartCursorTimestamp = Math.max(start, Math.min(start + duration, chartCursorTimestamp));
+    updateHistoricalSnapshotNotice();
+  }
+  updateChartNavigation();
+  await refreshAll();
+}
+
+async function panChartWindow(progress) {
+  if (!chartZoomReturnRange) return;
+  const duration = Math.max(
+    1000,
+    new Date(customEnd.value).getTime() - new Date(customStart.value).getTime()
+  );
+  const maxStart = Math.max(chartZoomReturnRange.baseStart, chartZoomReturnRange.baseEnd - duration);
+  const start = chartZoomReturnRange.baseStart + (maxStart - chartZoomReturnRange.baseStart) * progress;
+  await setChartWindowStart(start);
+}
+
+function updateChartCursorFromSlider() {
+  const index = Number(chartCursorSlider.value);
+  if (!Number.isInteger(index) || !chartPoints[index]) return;
+  chartCursorTimestamp = chartPoints[index];
+  updateHistoricalSnapshotNotice();
+  chartCursorLabel.value = fmtEastern(new Date(chartCursorTimestamp).toISOString());
+  latencyChart?.draw();
+}
+
 function chartPointerX(chart, event) {
   const rect = chart.canvas.getBoundingClientRect();
   return (event.clientX - rect.left) * (chart.width / rect.width);
@@ -242,6 +370,7 @@ function clearChartCursor() {
   chartCursorTimestamp = null;
   chartCursorDrag = null;
   updateHistoricalSnapshotNotice();
+  updateChartNavigation();
   latencyChart?.draw();
 }
 
@@ -263,18 +392,31 @@ const chartRangeSelectionPlugin = {
     if (chartCursorTimestamp !== null) {
       const x = chartCursorX(chart);
       if (x !== null) {
-        context.strokeStyle = themeColor("--accent", "#62c6e2");
-        context.fillStyle = themeColor("--accent", "#62c6e2");
-        context.lineWidth = 2;
-        context.setLineDash([5, 4]);
+        const accent = themeColor("--accent", "#62c6e2");
+        context.strokeStyle = themeColor("--chart-text", "#ffffff");
+        context.lineWidth = 7;
+        context.shadowColor = accent;
+        context.shadowBlur = 12;
+        context.beginPath();
+        context.moveTo(x, top);
+        context.lineTo(x, bottom);
+        context.stroke();
+        context.shadowBlur = 0;
+        context.strokeStyle = accent;
+        context.lineWidth = 3;
+        context.setLineDash([7, 4]);
         context.beginPath();
         context.moveTo(x, top);
         context.lineTo(x, bottom);
         context.stroke();
         context.setLineDash([]);
+        context.fillStyle = themeColor("--chart-text", "#ffffff");
         context.beginPath();
-        context.arc(x, top + 5, 5, 0, Math.PI * 2);
+        context.arc(x, top + 8, 7, 0, Math.PI * 2);
         context.fill();
+        context.strokeStyle = accent;
+        context.lineWidth = 2;
+        context.stroke();
       }
     }
     context.restore();
@@ -292,7 +434,11 @@ function bindChartRangeSelection(chart) {
 
     if (chartCursorTimestamp !== null) {
       const cursorX = chartCursorX(chart);
-      if (cursorX !== null && Math.abs(x - cursorX) <= 10) {
+      if (
+        cursorX !== null
+        && Math.abs(x - cursorX) <= 22
+        && Math.abs(y - (top + 8)) <= 18
+      ) {
         chartCursorDrag = { pointerId: event.pointerId, originalTimestamp: chartCursorTimestamp };
         canvas.setPointerCapture(event.pointerId);
         event.preventDefault();
@@ -312,6 +458,8 @@ function bindChartRangeSelection(chart) {
       if (index !== null) {
         chartCursorTimestamp = chartPoints[index];
         updateHistoricalSnapshotNotice();
+        chartCursorSlider.value = String(index);
+        chartCursorLabel.value = fmtEastern(new Date(chartCursorTimestamp).toISOString());
         chart.draw();
       }
       return;
@@ -322,7 +470,7 @@ function bindChartRangeSelection(chart) {
       const rect = canvas.getBoundingClientRect();
       const y = (event.clientY - rect.top) * (chart.height / rect.height);
       const cursorX = chartCursorX(chart);
-      canvas.style.cursor = x >= left && x <= right && y >= top && y <= bottom && cursorX !== null && Math.abs(x - cursorX) <= 10
+      canvas.style.cursor = x >= left && x <= right && y >= top && y <= top + 26 && cursorX !== null && Math.abs(x - cursorX) <= 22
         ? "ew-resize"
         : "crosshair";
     }
@@ -335,7 +483,8 @@ function bindChartRangeSelection(chart) {
     if (chartCursorDrag?.pointerId === event.pointerId) {
       chartCursorDrag = null;
       canvas.style.cursor = "crosshair";
-      loadStatusCards(chartCursorTimestamp);
+      updateChartNavigation();
+      Promise.allSettled([loadStatusCards(chartCursorTimestamp), loadLatestHops()]);
       return;
     }
     if (!chartSelection || chartSelection.pointerId !== event.pointerId) return;
@@ -361,6 +510,7 @@ function bindChartRangeSelection(chart) {
       chartCursorTimestamp = chartCursorDrag.originalTimestamp;
       chartCursorDrag = null;
       updateHistoricalSnapshotNotice();
+      updateChartNavigation();
       chart.draw();
     }
     chartSelection = null;
@@ -372,10 +522,13 @@ async function applyChartTimeRange(startTimestamp, endTimestamp, cursorTimestamp
   chartCursorTimestamp = cursorTimestamp;
   updateHistoricalSnapshotNotice();
   if (!chartZoomReturnRange) {
+    const baseRange = selectedChartRangeBounds();
     chartZoomReturnRange = {
       window: windowSelect.value,
       start: customStart.value,
       end: customEnd.value,
+      baseStart: baseRange.start,
+      baseEnd: baseRange.end,
     };
   }
   const start = new Date(Math.floor(startTimestamp / 1000) * 1000);
@@ -385,12 +538,14 @@ async function applyChartTimeRange(startTimestamp, endTimestamp, cursorTimestamp
   windowSelect.value = "custom";
   updateCustomWindowVisibility();
   resetChartZoomBtn.classList.remove("hidden");
+  updateChartNavigation();
   await refreshAll();
 }
 
 function clearChartZoomReturnRange() {
   chartZoomReturnRange = null;
   resetChartZoomBtn.classList.add("hidden");
+  updateChartNavigation();
 }
 
 async function resetChartZoom() {
@@ -595,15 +750,55 @@ async function loadAlerts() {
     if (!visibleAlertIds.has(alertId)) expandedRecentAlertIds.delete(alertId);
   });
   const { count } = await countResponse.json();
-  recentAlertCount.textContent = String(count);
-  recentAlertCount.setAttribute("aria-label", `${count} alerts in the last 30 minutes`);
+  recentTickerAlertCount.textContent = String(count);
+  recentTickerAlertCount.setAttribute("aria-label", `${count} alerts in the last 30 minutes`);
   renderRecentAlerts();
 }
 
+function renderAlertsTicker() {
+  if (!recentAlerts.length) {
+    alertsTickerTrack.innerHTML = '<span class="alerts-ticker-sequence"><span>No recent alerts</span></span>';
+    alertsTickerTrack.classList.remove("scrolling");
+    return;
+  }
+
+  const tickerItems = recentAlerts.map((alert) => {
+    const presentation = window.PathScopeAlertDetails.presentAlert(alert);
+    return `
+      <span class="alerts-ticker-item">
+        <strong class="alerts-ticker-severity ${escapeHTML(presentation.severityClass)}">${escapeHTML(presentation.severityLabel)}</strong>
+        <strong>${escapeHTML(presentation.title)}</strong>
+        <span>${escapeHTML(alert.target)} - ${escapeHTML(presentation.summary)}</span>
+        <small>${escapeHTML(fmtEastern(alert.timestamp))}</small>
+      </span>
+    `;
+  }).join('<span class="alerts-ticker-separator" aria-hidden="true">&bull;</span>');
+  alertsTickerTrack.innerHTML = `
+    <span class="alerts-ticker-sequence">${tickerItems}</span>
+    <span class="alerts-ticker-sequence" aria-hidden="true">${tickerItems}</span>
+  `;
+  requestAnimationFrame(updateAlertsTickerOverflow);
+}
+
+function updateAlertsTickerOverflow() {
+  const sequence = alertsTickerTrack.firstElementChild;
+  const isOverflowing = Boolean(sequence && sequence.scrollWidth > alertsTickerViewport.clientWidth);
+  alertsTickerTrack.classList.toggle("scrolling", isOverflowing);
+  if (isOverflowing) {
+    alertsTickerTrack.style.setProperty("--ticker-duration", `${Math.max(14, sequence.scrollWidth / 42)}s`);
+  }
+}
+
 function renderRecentAlerts() {
+  recentAlertsSection.classList.toggle("expanded", !alertsMinimized);
   alertsList.classList.toggle("minimized", alertsMinimized);
-  toggleAlertsBtn.textContent = alertsMinimized ? "Show" : "Minimize";
   toggleAlertsBtn.setAttribute("aria-expanded", String(!alertsMinimized));
+  toggleAlertsBtn.setAttribute(
+    "aria-label",
+    `${recentTickerAlertCount.textContent} recent alerts. ${alertsMinimized ? "Expand" : "Collapse"} alert ticker`
+  );
+  alertsToggleLabel.textContent = alertsMinimized ? "Expand" : "Collapse";
+  renderAlertsTicker();
   if (alertsMinimized) {
     alertsList.replaceChildren();
     return;
@@ -681,6 +876,14 @@ async function loadCharts() {
   const points = await res.json();
 
   chartPoints = points.map((point) => new Date(point.timestamp).getTime());
+  if (chartCursorTimestamp !== null && chartPoints.length) {
+    chartCursorTimestamp = Math.max(
+      chartPoints[0],
+      Math.min(chartPoints[chartPoints.length - 1], chartCursorTimestamp)
+    );
+    updateHistoricalSnapshotNotice();
+  }
+  updateChartNavigation();
   const labels = points.map((p) => fmtEastern(p.timestamp, false));
   const avgMs = points.map((p) => p.avg_ms);
   const jitterMs = points.map((p) => p.jitter_ms);
@@ -702,6 +905,7 @@ async function loadCharts() {
       { data: endpointLossPct, color: seriesColors[4] },
     ]);
     drawFallbackChart(document.getElementById("hopCountChart"), labels, [{ data: hopCounts, color: seriesColors[5] }]);
+    updateChartNavigation();
     return;
   }
 
@@ -804,8 +1008,10 @@ async function loadCharts() {
 }
 
 async function loadLatestHops() {
+  const requestId = ++latestHopsRequestId;
   const target = targetSelect.value;
   if (!target) {
+    if (requestId !== latestHopsRequestId) return;
     latestHopRecords = [];
     latestHopRunTimestamp = null;
     latestTracepath = null;
@@ -817,7 +1023,11 @@ async function loadLatestHops() {
   const params = rangeParams();
   params.set("target", target);
   params.set("limit", "1");
+  if (chartCursorTimestamp !== null) {
+    params.set("at", new Date(chartCursorTimestamp).toISOString());
+  }
   const runsRes = await fetch(`/api/runs?${params.toString()}`);
+  if (requestId !== latestHopsRequestId) return;
   const runs = await runsRes.json();
   if (!runs.length) {
     latestHopRecords = [];
@@ -829,24 +1039,31 @@ async function loadLatestHops() {
     return;
   }
 
-  const eventParams = rangeParams();
-  eventParams.set("target", target);
-  eventParams.set("limit", "4");
-  try {
-    const eventsRes = await fetch(`/api/events?${eventParams.toString()}`);
-    if (!eventsRes.ok) throw new Error(`HTTP ${eventsRes.status}`);
-    renderRecentEvents(await eventsRes.json());
-  } catch {
-    if (!incidentContext.querySelector(".event-load-error")) {
-      const error = document.createElement("p");
-      error.className = "event-load-error";
-      incidentContext.appendChild(error);
+  if (chartCursorTimestamp === null) {
+    const eventParams = rangeParams();
+    eventParams.set("target", target);
+    eventParams.set("limit", "4");
+    try {
+      const eventsRes = await fetch(`/api/events?${eventParams.toString()}`);
+      if (requestId !== latestHopsRequestId) return;
+      if (!eventsRes.ok) throw new Error(`HTTP ${eventsRes.status}`);
+      renderRecentEvents(await eventsRes.json());
+    } catch {
+      if (requestId !== latestHopsRequestId) return;
+      if (!incidentContext.querySelector(".event-load-error")) {
+        const error = document.createElement("p");
+        error.className = "event-load-error";
+        incidentContext.appendChild(error);
+      }
+      incidentContext.querySelector(".event-load-error").textContent =
+        "Could not load event summaries. Check API access and refresh.";
     }
-    incidentContext.querySelector(".event-load-error").textContent =
-      "Could not load event summaries. Check API access and refresh.";
   }
   const hopsRes = await fetch(`/api/runs/${runs[0].id}/hops`);
-  latestHopRecords = await hopsRes.json();
+  if (requestId !== latestHopsRequestId) return;
+  const hops = await hopsRes.json();
+  if (requestId !== latestHopsRequestId) return;
+  latestHopRecords = hops;
   latestHopRunTimestamp = fmtEastern(runs[0].timestamp);
   latestTracepath = runs[0].tracepath;
   renderLatestHops();
@@ -878,6 +1095,16 @@ function renderNetworkMarker(hop) {
 }
 
 function renderLatestHops() {
+  if (chartCursorTimestamp !== null) {
+    const inspectedTime = fmtEastern(new Date(chartCursorTimestamp).toISOString());
+    pathSnapshotNote.textContent = latestHopRunTimestamp
+      ? `Latest route at or before ${inspectedTime}; measured at ${latestHopRunTimestamp}.`
+      : `No path run is available at or before ${inspectedTime}.`;
+  } else {
+    pathSnapshotNote.textContent = latestHopRunTimestamp
+      ? `Latest route in the selected window; measured at ${latestHopRunTimestamp}.`
+      : "No path run is available in the selected window.";
+  }
   const visibleHops = showUnknownHops.checked ? latestHopRecords : latestHopRecords.filter((hop) => !isUnknownHop(hop));
   const hasUnknownHops = latestHopRecords.some(isUnknownHop);
   const noUnknownMessage = showUnknownHops.checked && !hasUnknownHops
@@ -1085,7 +1312,7 @@ async function init() {
   await refreshAll();
   setInterval(() => {
     // Skip background refreshes while hidden or mid-drag so they don't disrupt the user.
-    if (document.hidden || draggedTarget || chartSelection || chartCursorDrag) return;
+    if (document.hidden || draggedTarget || chartSelection || chartCursorDrag || chartSliderInteracting || chartPanInteracting) return;
     refreshAll();
   }, 15000);
   document.addEventListener("visibilitychange", () => {
@@ -1110,9 +1337,47 @@ applyCustomWindow.addEventListener("click", async () => {
   await refreshAll();
 });
 resetChartZoomBtn.addEventListener("click", resetChartZoom);
+chartCursorSlider.addEventListener("input", updateChartCursorFromSlider);
+chartCursorSlider.addEventListener("change", () => {
+  updateChartCursorFromSlider();
+  Promise.allSettled([loadStatusCards(chartCursorTimestamp), loadLatestHops()]);
+});
+chartCursorSlider.addEventListener("pointerdown", () => { chartSliderInteracting = true; });
+document.addEventListener("pointerup", () => { chartSliderInteracting = false; });
+document.addEventListener("pointercancel", () => { chartSliderInteracting = false; });
+chartCursorSlider.addEventListener("keydown", (event) => {
+  if (["ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
+    chartSliderInteracting = true;
+  }
+});
+chartCursorSlider.addEventListener("keyup", () => {
+  chartSliderInteracting = false;
+});
+chartPanSlider.addEventListener("change", () => panChartWindow(Number(chartPanSlider.value) / 1000));
+chartPanSlider.addEventListener("pointerdown", () => { chartPanInteracting = true; });
+document.addEventListener("pointerup", () => { chartPanInteracting = false; });
+document.addEventListener("pointercancel", () => { chartPanInteracting = false; });
+chartPanSlider.addEventListener("keydown", (event) => {
+  if (["ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
+    chartPanInteracting = true;
+  }
+});
+chartPanSlider.addEventListener("keyup", () => {
+  chartPanInteracting = false;
+});
+chartPanBack.addEventListener("click", () => {
+  const start = new Date(customStart.value).getTime();
+  const duration = new Date(customEnd.value).getTime() - start;
+  setChartWindowStart(start - Math.max(1000, duration * 0.1));
+});
+chartPanForward.addEventListener("click", () => {
+  const start = new Date(customStart.value).getTime();
+  const duration = new Date(customEnd.value).getTime() - start;
+  setChartWindowStart(start + Math.max(1000, duration * 0.1));
+});
 returnLiveSnapshotBtn.addEventListener("click", () => {
   clearChartCursor();
-  loadStatusCards();
+  Promise.allSettled([loadStatusCards(), loadLatestHops()]);
 });
 toggleAlertsBtn.addEventListener("click", () => {
   alertsMinimized = !alertsMinimized;
@@ -1120,6 +1385,7 @@ toggleAlertsBtn.addEventListener("click", () => {
 });
 showUnknownHops.addEventListener("change", renderLatestHops);
 window.addEventListener("resize", () => {
+  updateAlertsTickerOverflow();
   window.clearTimeout(window.__pathScopePathResizeTimer);
   window.__pathScopePathResizeTimer = window.setTimeout(loadLatestHops, 150);
 });
