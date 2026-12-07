@@ -27,12 +27,12 @@ Every 60s by default, each target runs:
 8. **Path-change detection** by comparing responsive-hop signatures between successful runs.
 9. **Baseline/anomaly context** against a configurable lookback window.
 10. **Alert event logging** for path changes, endpoint and service failures, threshold crossings and recoveries, with optional webhook delivery. Threshold alerts fire on state transitions rather than on every poll.
-11. **Target-impact investigations** start only when destination latency, jitter, or loss crosses that target's effective alert threshold. Routine path changes and DNS/MTR/service failures are retained in their relevant views but do not launch an investigation by themselves; path and service evidence is attached when a metric-triggered investigation occurs.
+11. **Target-impact investigations** start only when destination latency, jitter, or loss reaches or exceeds that target's effective alert threshold. Path changes and DNS/MTR/service failures remain available through their respective path, status, and alert data, but do not launch an investigation by themselves; path and service evidence is attached when a metric-triggered investigation occurs.
 
 Results are stored in SQLite (`data/monitor.db`) and shown in a FastAPI + Chart.js UI with:
 
 - status cards
-- recent alert strip
+- expandable recent-alert ticker
 - full logged alerts page
 - latency/loss/jitter charts
 - hop-count/path stability chart
@@ -51,7 +51,9 @@ Results are stored in SQLite (`data/monitor.db`) and shown in a FastAPI + Chart.
 - Alert history: `http://localhost:8000/alerts`
 - Event snapshots: `http://localhost:8000/events`
 
-The dashboard shows the four latest target-impact investigations for the selected target and time window. Investigations start when destination latency, jitter, or loss crosses the effective threshold (a per-target setting overrides the global default). Routine path changes, DNS/MTR failures, and service failures do not start an investigation by themselves; path and service state are included as supporting evidence when a metric threshold is crossed. Open **Events** for saved snapshots and full context. Recent alerts appear as a scrolling ticker beneath the sticky header, with a shortcut to full alert history; expand it to access each alert's **View alert**, **View event** (when available), and **Details** actions. The `/alerts` page keeps the logged alert history until you clear alerts or prune history; automatic retention pruning removes alerts older than the configured retention period.
+The dashboard's **Recent target-impact events** section shows the four latest investigations for the selected target and time window. An investigation starts when destination latency, jitter, or loss reaches or exceeds its effective threshold; a per-target threshold overrides the global default. Path changes, DNS/MTR failures, and service failures do not start investigations by themselves, but path and service state are included as supporting evidence when a metric threshold is crossed. Open **Events** for saved snapshots and full context.
+
+Recent alerts appear in a scrolling ticker beneath the sticky header. Use its **Alerts** shortcut for the full history, or expand the ticker for **View alert**, **View event** (when an investigation exists), and **Details** actions. The `/alerts` page retains logged alerts until you clear or prune history; automatic retention pruning removes alerts older than the configured period.
 
 The dashboard auto-refreshes every 15 seconds without reloading the page. Each section is replaced in a single step and charts are updated in place, so the scroll position, selected target, and path-rail scroll are kept. Refreshes pause while the browser tab is hidden or a status card is being dragged, and run immediately when the tab becomes visible again.
 
@@ -142,7 +144,6 @@ Use `/admin` for routine changes:
 - optionally delete target history when removing a target
 - set per-target alert thresholds
 - set per-target endpoint probe mode/count/port
-- optionally enable the independent tracepath UDP sidecar for UDP MTR targets
 - prune old run and alert history
 - compact/VACUUM the SQLite database
 
@@ -202,23 +203,41 @@ To collect the optional tracepath sidecar for a target, set its effective MTR
 protocol to `udp` and set `tracepath_enabled: true`. Tracepath sends an independent
 UDP probe to the MTR port; it does not apply the target's DSCP/TOS marking.
 
-### Path change context
+### Target-impact investigations
 
-The dashboard records a context snapshot when a path changes, endpoint loss or
-failure begins, a latency/jitter/loss threshold is first crossed, or a configured
-service check fails or recovers. A single snapshot includes the endpoint and path
-metrics, threshold values, and any simultaneous triggers. It includes local probe evidence, RIPEstat BGPlay
-updates for the destination's BGP prefix, and RIPEstat RPKI validation for its
-origin ASN. When a status-page URL is not configured, PathScope checks a small
-set of known provider mappings and a conventional `status.<domain>` endpoint for
-a Statuspage-compatible JSON summary. The incident panel shows the candidate URL,
+The dashboard records an investigation when destination latency, jitter, or loss
+reaches or exceeds its effective threshold and the prior comparable measurement
+was below it (or unavailable). Per-target `alert_latency_ms`,
+`alert_jitter_ms`, and `alert_loss_pct` settings override the corresponding global
+`alerts:` values. Consecutive polls that remain above a threshold do not create
+repeated investigations; an observed value below the threshold rearms the trigger.
+
+Endpoint-probe metrics are the primary trigger signals. If endpoint probing is
+disabled for a target, PathScope uses MTR metrics only from the hop whose address
+matches the resolved destination IP; metrics from intermediate routers do not
+start target-impact investigations. A path change, DNS/MTR failure, or service
+check failure on its own does not start an investigation. When a metric crossing
+does trigger one, the snapshot includes current path, probe, endpoint, and service
+evidence to help determine whether those signals correlate with the impact.
+
+Alert logging is separate from investigations: configured path-change, endpoint,
+service, threshold, and recovery alerts can still appear in alert history and
+trigger webhooks without creating an investigation snapshot. A path-change alert
+links to an event only when its run also has a metric-triggered investigation.
+
+Investigation snapshots include local probe evidence, RIPEstat BGPlay updates for
+the destination's BGP prefix, and RIPEstat RPKI validation for its origin ASN.
+When a status-page URL is not configured, PathScope checks a small set of known
+provider mappings and a conventional `status.<domain>` endpoint for a
+Statuspage-compatible JSON summary. The incident panel shows the candidate URL,
 discovery source, and confidence. A manually configured public HTTPS status-summary
-JSON URL overrides discovery. Status endpoints are queried only when one of those
-events occurs; they must return JSON directly, without a redirect, resolve to
-public IP addresses, and must not require URL credentials or query-string tokens.
-An undiscovered or healthy status feed is not evidence that the service is healthy.
-Known mappings currently cover GitHub, Cloudflare, Discord, Fastly, Zoom, and
-Atlassian; direct `*.statuspage.io` targets are also recognized.
+JSON URL overrides discovery. Status endpoints are queried only when a metric
+threshold crossing starts an investigation; they must return JSON directly,
+without a redirect, resolve to public IP addresses, and must not require URL
+credentials or query-string tokens. An undiscovered or healthy status feed is not
+evidence that the service is healthy. Known mappings currently cover GitHub,
+Cloudflare, Discord, Fastly, Zoom, and Atlassian; direct `*.statuspage.io` targets
+are also recognized.
 
 The panel distinguishes local measurements from external signals. RIPEstat
 collectors do not necessarily observe the monitored network's exact route, and a
@@ -236,7 +255,7 @@ Each run's snapshot is included in `GET /api/runs` as `incident_context`; the
 - `GET /api/alerts?limit=50` — logged alert events
 - `GET /api/alerts?limit=10&recent_minutes=30` — recent dashboard alert window
 - `GET /api/alerts?alert_id=<id>` — retrieve a specific alert event
-- `GET /api/alerts/count?recent_minutes=30` — count of recent alert events for the dashboard badge
+- `GET /api/alerts/count?recent_minutes=30` — count of recent alert events shown beside the dashboard ticker
 - `GET /api/events?limit=100` — saved target-impact investigation snapshots; optional `target`, `event_id`, and time-window filters
 - `DELETE /api/alerts` — clear logged alert events only
 - `GET /api/maintenance/stats` — row counts and DB size
