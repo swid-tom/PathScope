@@ -831,7 +831,7 @@ function renderRecentAlerts() {
       </div>
       <div class="recent-alert-overlay">
         <a class="recent-alert-action" href="/alerts?alert_id=${encodeURIComponent(alert.id)}">View alert</a>
-        ${alert.kind === "path_change" && alert.run_id ? `<a class="recent-alert-action" href="/events?event_id=${encodeURIComponent(alert.run_id)}">View event</a>` : ""}
+        ${alert.kind === "path_change" && alert.run_id && alert.has_event ? `<a class="recent-alert-action" href="/events?event_id=${encodeURIComponent(alert.run_id)}">View event</a>` : ""}
         <button class="recent-alert-action recent-alert-details-toggle" type="button" aria-expanded="${detailsExpanded}" aria-controls="recent-alert-details-${escapeHTML(alertId)}">${detailsExpanded ? "Hide details" : "Details"}</button>
       </div>
     `;

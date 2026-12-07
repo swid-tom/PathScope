@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <title>PathScope Events</title>
-  <link rel="stylesheet" href="/static/style.css?v=alert-detail-compact-1" />
+  <link rel="stylesheet" href="/static/style.css?v=side-menu-auto-theme-1" />
   <script src="/static/theme.js?v=compact-header-1" defer></script>
 </head>
 <body>
@@ -25,12 +25,12 @@
       </section>
       <section class="menu-section">
         <h2>Appearance</h2>
-        <label class="theme-control" title="Full mode shifts from deep navy at night to a lighter blue-toned palette in daytime, using your local time.">
+        <label class="theme-control" title="Auto mode shifts from deep navy at night to a lighter blue-toned palette in daytime, using your local time.">
           Theme
           <select id="themeSelect" aria-label="Color theme">
             <option value="dark">Dark</option>
             <option value="light">Light</option>
-            <option value="full">Full</option>
+            <option value="full">Auto</option>
           </select>
         </label>
       </section>
@@ -62,7 +62,7 @@
 
   <section class="event-history-section">
     <h2>Saved event snapshots</h2>
-    <p class="event-history-intro">Path changes and probe incidents are listed newest first. Select an event to inspect its local measurements and external context.</p>
+    <p class="event-history-intro">Destination latency, jitter, and loss threshold crossings start investigations. Path changes and probe/service status are included as supporting evidence when relevant, but do not trigger an investigation alone. Select an event to inspect its local measurements and external context.</p>
     <div id="eventsPageList" class="event-history-list" aria-live="polite"></div>
   </section>
 

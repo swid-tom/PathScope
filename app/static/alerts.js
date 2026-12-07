@@ -76,7 +76,7 @@ async function loadAlertHistory(focusAlertId = null) {
     row.id = `alert-${alert.id}`;
     if (isFocusedAlert) row.tabIndex = -1;
     const detailsOpen = isFocusedAlert || openAlertIds.has(String(alert.id));
-    const eventLink = alert.kind === "path_change" && alert.run_id
+    const eventLink = alert.kind === "path_change" && alert.run_id && alert.has_event
       ? `<a class="alert-event-link" href="/events?event_id=${encodeURIComponent(alert.run_id)}">View event details</a>`
       : "";
     row.innerHTML = `

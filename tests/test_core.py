@@ -820,6 +820,36 @@ class CoreBehaviorTests(unittest.TestCase):
 
         self.assertEqual([alert["id"] for alert in result], [target.id])
 
+    def test_alert_history_marks_only_investigation_runs_as_events(self):
+        investigation = self.add_run(incident_context_json='{"trigger_reasons":["loss_threshold"]}')
+        routine_run = self.add_run(timestamp=dt.datetime(2026, 1, 2))
+        alerts = [
+            AlertEvent(
+                target=investigation.target,
+                run_id=investigation.id,
+                severity="warning",
+                kind="path_change",
+                message="Path changed during an investigation",
+            ),
+            AlertEvent(
+                target=routine_run.target,
+                run_id=routine_run.id,
+                severity="warning",
+                kind="path_change",
+                message="Routine path change",
+            ),
+        ]
+        self.session.add_all(alerts)
+        self.session.commit()
+        session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
+
+        with patch.object(main, "SessionLocal", session_factory):
+            result = main.api_alerts(limit=10, recent_minutes=None, alert_id=None, _auth=None)
+
+        has_event_by_run_id = {alert["run_id"]: alert["has_event"] for alert in result}
+        self.assertTrue(has_event_by_run_id[investigation.id])
+        self.assertFalse(has_event_by_run_id[routine_run.id])
+
 
 if __name__ == "__main__":
     unittest.main()

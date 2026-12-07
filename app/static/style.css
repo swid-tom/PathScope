@@ -423,16 +423,27 @@ select:focus {
 }
 
 .dashboard-side-menu > summary {
+  background: color-mix(in srgb, var(--accent) 24%, var(--control-bg));
+  border-color: color-mix(in srgb, var(--accent) 72%, var(--control-border));
   border-left: 0;
   border-radius: 0 9px 9px 0;
+  box-shadow: 4px 0 16px color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--text);
   height: 58px;
   justify-content: center;
   padding: 8px 0 8px 14px;
   width: 32px;
 }
 
+.dashboard-side-menu > summary:hover,
+.dashboard-side-menu[open] > summary {
+  background: color-mix(in srgb, var(--accent) 36%, var(--control-bg));
+  border-color: var(--accent);
+}
+
 .dashboard-menu-chevron::before {
   content: "›";
+  font-weight: 700;
   font-size: 1.5rem;
   line-height: 1;
 }
@@ -440,8 +451,18 @@ select:focus {
 .dashboard-side-menu[open] .dashboard-menu-chevron::before { content: "‹"; }
 
 .dashboard-side-menu .header-menu-panel {
-  border-left: 0;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 14%, var(--panel-strong)),
+    var(--panel-strong) 74%
+  );
+  backdrop-filter: blur(20px) saturate(140%);
+  border: 1px solid color-mix(in srgb, var(--accent) 52%, var(--border));
+  border-left: 4px solid var(--accent);
   border-radius: 0 12px 12px 0;
+  box-shadow:
+    0 16px 40px rgba(0, 0, 0, 0.42),
+    0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
   left: calc(100% + 8px);
   max-height: calc(100vh - 24px);
   max-height: calc(100dvh - 24px);
@@ -449,6 +470,10 @@ select:focus {
   top: 50%;
   transform: translateY(-50%);
   width: min(340px, calc(100vw - 42px));
+}
+
+.dashboard-side-menu .menu-section h2 {
+  color: var(--accent);
 }
 
 .dashboard-side-menu[open] .header-menu-panel {

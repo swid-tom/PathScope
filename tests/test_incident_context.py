@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from app import main
 from app.main import TargetCreate
 from app.config import TargetConfig
-from app.db import Base, Run
+from app.db import Base, Hop, Run
 from app.probes import incident_context
 from app import scheduler
 
@@ -215,7 +215,7 @@ class IncidentContextTests(unittest.TestCase):
 
     @patch("app.scheduler.incident_context.collect_incident_context")
     @patch("app.scheduler.dns_probe.resolve", return_value=([], None, "DNS timeout"))
-    def test_scheduler_records_context_only_when_failure_begins(self, _resolve, collect):
+    def test_dns_failures_do_not_start_target_impact_investigations(self, _resolve, collect):
         collect.return_value = {"assessment": {"confidence": "inconclusive"}}
         engine = create_engine("sqlite:///:memory:")
         try:
@@ -233,10 +233,9 @@ class IncidentContextTests(unittest.TestCase):
 
             runs = session.query(Run).order_by(Run.id).all()
             self.assertEqual(len(runs), 2)
-            self.assertIsNotNone(runs[0].incident_context_json)
+            self.assertIsNone(runs[0].incident_context_json)
             self.assertIsNone(runs[1].incident_context_json)
-            collect.assert_called_once()
-            self.assertEqual(collect.call_args.kwargs["trigger_reasons"], ["dns_failure"])
+            collect.assert_not_called()
             session.close()
         finally:
             engine.dispose()
@@ -335,7 +334,7 @@ class IncidentContextTests(unittest.TestCase):
         return_value=([{"count": 1, "host": "8.8.8.8", "Loss%": 0, "Snt": 5}], None),
     )
     @patch("app.scheduler.dns_probe.resolve", return_value=(["8.8.8.8"], 1.0, None))
-    def test_scheduler_records_configured_service_failures(
+    def test_service_failures_do_not_start_target_impact_investigations(
         self, _resolve, _mtr, _tcp_check, collect
     ):
         collect.return_value = {"assessment": {"confidence": "inconclusive"}}
@@ -363,21 +362,8 @@ class IncidentContextTests(unittest.TestCase):
 
             run = session.query(Run).one()
             self.assertTrue(run.success)
-            self.assertEqual(
-                collect.call_args.kwargs["trigger_reasons"],
-                ["service_failure"],
-            )
-            self.assertEqual(
-                collect.call_args.kwargs["local"]["service_checks"],
-                [
-                    {
-                        "protocol": "tcp",
-                        "port": 443,
-                        "success": False,
-                        "error": "connection refused",
-                    }
-                ],
-            )
+            self.assertIsNone(run.incident_context_json)
+            collect.assert_not_called()
             session.close()
         finally:
             engine.dispose()
@@ -395,7 +381,7 @@ class IncidentContextTests(unittest.TestCase):
         ),
     )
     @patch("app.scheduler.dns_probe.resolve", return_value=(["203.0.113.1"], 1.0, None))
-    def test_endpoint_loss_and_threshold_breaches_trigger_investigation(
+    def test_metric_threshold_crossings_trigger_investigation_with_target_overrides(
         self, _resolve, run_mtr, _endpoint, collect
     ):
         collect.return_value = {"assessment": {"confidence": "inconclusive"}}
@@ -429,6 +415,9 @@ class IncidentContextTests(unittest.TestCase):
                 endpoint_probe_protocol="tcp",
                 endpoint_probe_count=5,
                 endpoint_probe_port=443,
+                alert_latency_ms=300,
+                alert_jitter_ms=55,
+                alert_loss_pct=2,
             )
             with patch("app.scheduler.SessionLocal", return_value=session):
                 scheduler.probe_target(target, config)
@@ -437,13 +426,13 @@ class IncidentContextTests(unittest.TestCase):
             trigger_reasons = collect.call_args.kwargs["trigger_reasons"]
             self.assertEqual(
                 trigger_reasons,
-                ["endpoint_loss", "latency_threshold", "jitter_threshold", "loss_threshold"],
+                ["latency_threshold", "jitter_threshold", "loss_threshold"],
             )
             self.assertEqual(
                 collect.call_args.kwargs["local"]["triggered_metrics"],
                 {
-                    "latency": {"value": 350.0, "threshold": 250, "source": "endpoint"},
-                    "jitter": {"value": 60.0, "threshold": 50, "source": "endpoint"},
+                    "latency": {"value": 350.0, "threshold": 300, "source": "endpoint"},
+                    "jitter": {"value": 60.0, "threshold": 55, "source": "endpoint"},
                     "loss": {"value": 3.0, "threshold": 2, "source": "endpoint"},
                 },
             )
@@ -455,6 +444,70 @@ class IncidentContextTests(unittest.TestCase):
                 port=443,
                 tos=None,
             )
+            session.close()
+        finally:
+            engine.dispose()
+
+    @patch("app.scheduler.incident_context.collect_incident_context")
+    @patch(
+        "app.scheduler.endpoint_probe.tcp_probe",
+        return_value=(True, 20.0, 0.0, 1.0, None),
+    )
+    @patch(
+        "app.scheduler.mtr_probe.run_mtr",
+        return_value=(
+            [{"count": 1, "host": "203.0.113.1", "Loss%": 50, "Snt": 5, "Avg": 900.0, "StDev": 80.0}],
+            None,
+        ),
+    )
+    @patch("app.scheduler.dns_probe.resolve", return_value=(["203.0.113.1"], 1.0, None))
+    def test_path_change_and_bad_mtr_metrics_do_not_trigger_when_endpoint_is_healthy(
+        self, _resolve, _mtr, _endpoint, collect
+    ):
+        engine = create_engine("sqlite:///:memory:")
+        try:
+            Base.metadata.create_all(engine)
+            session = sessionmaker(bind=engine, expire_on_commit=False)()
+            previous = Run(
+                target="example.com",
+                timestamp=dt.datetime.utcnow() - dt.timedelta(minutes=1),
+                success=True,
+                path_signature="203.0.113.1|198.51.100.2",
+            )
+            session.add(previous)
+            session.commit()
+            config = SimpleNamespace(
+                dns_sinkhole_ranges=[],
+                geoip_enabled=False,
+                mtr_count=5,
+                mtr_protocol="tcp",
+                mtr_port=443,
+                endpoint_probe_enabled=True,
+                endpoint_probe_protocol="tcp",
+                endpoint_probe_count=5,
+                endpoint_probe_port=443,
+                port_timeout_seconds=3,
+                tls_enabled=False,
+                stun_enabled=False,
+                alert_enabled=False,
+                alert_latency_ms=250,
+                alert_jitter_ms=50,
+                alert_loss_pct=2,
+                alert_path_change=True,
+            )
+            target = TargetConfig(
+                host="example.com",
+                label="Example",
+                endpoint_probe_enabled=True,
+                endpoint_probe_protocol="tcp",
+            )
+            with patch("app.scheduler.SessionLocal", return_value=session):
+                scheduler.probe_target(target, config)
+
+            run = session.query(Run).filter(Run.id != previous.id).one()
+            self.assertTrue(run.path_changed)
+            self.assertIsNone(run.incident_context_json)
+            collect.assert_not_called()
             session.close()
         finally:
             engine.dispose()

@@ -807,6 +807,15 @@ def api_alerts(
             cutoff = dt.datetime.utcnow() - dt.timedelta(minutes=recent_minutes)
             query = query.filter(AlertEvent.timestamp >= cutoff)
         events = query.order_by(AlertEvent.timestamp.desc()).limit(limit).all()
+        run_ids = {event.run_id for event in events if event.run_id is not None}
+        event_run_ids = set()
+        if run_ids:
+            event_run_ids = {
+                row[0]
+                for row in session.query(Run.id)
+                .filter(Run.id.in_(run_ids), Run.incident_context_json.isnot(None))
+                .all()
+            }
         return [
             {
                 "id": event.id,
@@ -817,6 +826,7 @@ def api_alerts(
                 "message": event.message,
                 "details": json.loads(event.details) if event.details else {},
                 "run_id": event.run_id,
+                "has_event": event.run_id in event_run_ids,
             }
             for event in events
         ]

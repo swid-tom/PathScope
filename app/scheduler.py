@@ -73,6 +73,29 @@ def _effective_metrics(run: Run, hop: Hop | None) -> dict[str, tuple[float | Non
     }
 
 
+def _investigation_metrics(session, run: Run) -> dict[str, tuple[float | None, str]]:
+    if run.endpoint_probe_protocol:
+        return {
+            "latency": (run.endpoint_avg_ms, "endpoint"),
+            "jitter": (run.endpoint_jitter_ms, "endpoint"),
+            "loss": (run.endpoint_loss_pct, "endpoint"),
+        }
+
+    destination_hop = None
+    if run.resolved_ip:
+        destination_hop = (
+            session.query(Hop)
+            .filter(Hop.run_id == run.id, Hop.host == run.resolved_ip)
+            .order_by(Hop.hop_num.desc())
+            .first()
+        )
+    return {
+        "latency": (destination_hop.avg_ms if destination_hop else None, "mtr_destination"),
+        "jitter": (destination_hop.stdev_ms if destination_hop else None, "mtr_destination"),
+        "loss": (destination_hop.loss_pct if destination_hop else None, "mtr_destination"),
+    }
+
+
 def _alert_thresholds(cfg: AppConfig, target: TargetConfig) -> dict[str, float]:
     return {
         "latency": target.alert_latency_ms if target.alert_latency_ms is not None else getattr(cfg, "alert_latency_ms", 250),
@@ -481,30 +504,9 @@ def probe_target(target: TargetConfig, cfg: AppConfig) -> None:
             session.flush()
 
         trigger_reasons = []
-        if not resolved_ip and (prior_run is None or prior_run.success):
-            trigger_reasons.append("dns_failure")
-        if resolved_ip and not run.success and (prior_run is None or prior_run.success):
-            trigger_reasons.append("mtr_failure")
-        if run.path_changed:
-            trigger_reasons.append("path_change")
-        previous_endpoint_failure = _endpoint_failed(prior_run)
-        endpoint_failure = _endpoint_failed(run)
-        if endpoint_failure and not previous_endpoint_failure:
-            trigger_reasons.append("endpoint_failure")
-        elif run.endpoint_probe_protocol and previous_endpoint_failure and not endpoint_failure:
-            trigger_reasons.append("endpoint_recovery")
-        if (
-            run.endpoint_loss_pct is not None
-            and run.endpoint_loss_pct > 0
-            and not (prior_run and prior_run.endpoint_loss_pct and prior_run.endpoint_loss_pct > 0)
-        ):
-            trigger_reasons.append("endpoint_loss")
-
         thresholds = _alert_thresholds(cfg, target)
-        current_hop = effective_path_hop(session, run.id)
-        previous_hop = effective_path_hop(session, prior_run.id) if prior_run else None
-        current_metrics = _effective_metrics(run, current_hop)
-        previous_metrics = _effective_metrics(prior_run, previous_hop) if prior_run else {}
+        current_metrics = _investigation_metrics(session, run)
+        previous_metrics = _investigation_metrics(session, prior_run) if prior_run else {}
         triggered_metrics = {}
         for metric, (value, source) in current_metrics.items():
             threshold = thresholds[metric]
@@ -528,20 +530,11 @@ def probe_target(target: TargetConfig, cfg: AppConfig) -> None:
             (check["protocol"], check["port"]): check["success"] for check in service_checks
         }
         previous_service_results = _service_results(prior_run.port_checks) if prior_run else {}
-        new_service_failures = {
-            service
-            for service in current_failed_services
-            if previous_service_results.get(service) is not False
-        }
         recovered_services = {
             service
             for service, success in current_service_results.items()
             if success and previous_service_results.get(service) is False
         }
-        if new_service_failures:
-            trigger_reasons.append("service_failure")
-        if recovered_services:
-            trigger_reasons.append("service_recovery")
 
         if trigger_reasons:
             if cfg.geoip_enabled and resolved_ip and resolved_ip not in geo_map:
@@ -593,7 +586,7 @@ def probe_target(target: TargetConfig, cfg: AppConfig) -> None:
                     "not_configured"
                     if run.endpoint_probe_protocol is None
                     else "down"
-                    if endpoint_failure
+                    if _endpoint_failed(run)
                     else "up"
                     if run.endpoint_avg_ms is not None
                     else "unknown"
@@ -606,7 +599,7 @@ def probe_target(target: TargetConfig, cfg: AppConfig) -> None:
                 "triggered_metrics": triggered_metrics,
                 "failed_services": [
                     {"protocol": protocol, "port": port}
-                    for protocol, port in sorted(new_service_failures)
+                    for protocol, port in sorted(current_failed_services)
                 ],
                 "recovered_services": [
                     {"protocol": protocol, "port": port}

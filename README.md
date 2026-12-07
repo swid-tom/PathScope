@@ -27,6 +27,7 @@ Every 60s by default, each target runs:
 8. **Path-change detection** by comparing responsive-hop signatures between successful runs.
 9. **Baseline/anomaly context** against a configurable lookback window.
 10. **Alert event logging** for path changes, endpoint and service failures, threshold crossings and recoveries, with optional webhook delivery. Threshold alerts fire on state transitions rather than on every poll.
+11. **Target-impact investigations** start only when destination latency, jitter, or loss crosses that target's effective alert threshold. Routine path changes and DNS/MTR/service failures are retained in their relevant views but do not launch an investigation by themselves; path and service evidence is attached when a metric-triggered investigation occurs.
 
 Results are stored in SQLite (`data/monitor.db`) and shown in a FastAPI + Chart.js UI with:
 
@@ -50,7 +51,7 @@ Results are stored in SQLite (`data/monitor.db`) and shown in a FastAPI + Chart.
 - Alert history: `http://localhost:8000/alerts`
 - Event snapshots: `http://localhost:8000/events`
 
-The dashboard shows the four latest event summaries for the selected target and time window. Open **Events** for the saved snapshots and full context; path-change alerts link directly to their event. Recent alerts appear as a scrolling ticker beneath the sticky header, with a shortcut to full alert history; expand it to access each alert's **View alert**, **View event** (when available), and **Details** actions. The `/alerts` page keeps the logged alert history until you clear alerts or prune history; automatic retention pruning removes alerts older than the configured retention period.
+The dashboard shows the four latest target-impact investigations for the selected target and time window. Investigations start when destination latency, jitter, or loss crosses the effective threshold (a per-target setting overrides the global default). Routine path changes, DNS/MTR failures, and service failures do not start an investigation by themselves; path and service state are included as supporting evidence when a metric threshold is crossed. Open **Events** for saved snapshots and full context. Recent alerts appear as a scrolling ticker beneath the sticky header, with a shortcut to full alert history; expand it to access each alert's **View alert**, **View event** (when available), and **Details** actions. The `/alerts` page keeps the logged alert history until you clear alerts or prune history; automatic retention pruning removes alerts older than the configured retention period.
 
 The dashboard auto-refreshes every 15 seconds without reloading the page. Each section is replaced in a single step and charts are updated in place, so the scroll position, selected target, and path-rail scroll are kept. Refreshes pause while the browser tab is hidden or a status card is being dragged, and run immediately when the tab becomes visible again.
 
@@ -60,9 +61,9 @@ The latest-path table includes the BGP origin ASN and announced prefix for globa
 
 ## Appearance
 
-Use the arrow tab on the left edge to open the menu for page controls and navigation. Choose **Dark**, **Light**, or **Full** for the theme; your choice is saved in this browser and shared across the Dashboard, Admin, Alerts, and Events pages.
+Use the arrow tab on the left edge to open the menu for page controls and navigation. Choose **Dark**, **Light**, or **Auto** for the theme; your choice is saved in this browser and shared across the Dashboard, Admin, Alerts, and Events pages.
 
-**Full** gradually shifts from deep navy at night to a lighter blue-toned palette in daytime, then dims toward evening, using the browser's local time. It keeps foreground text high-contrast throughout. The theme refreshes periodically and when a background tab becomes active.
+**Auto** gradually shifts from deep navy at night to a lighter blue-toned palette in daytime, then dims toward evening, using the browser's local time. It keeps foreground text high-contrast throughout. The theme refreshes periodically and when a background tab becomes active.
 
 ## Quick start (native WSL/Linux recommended for path fidelity)
 
@@ -236,7 +237,7 @@ Each run's snapshot is included in `GET /api/runs` as `incident_context`; the
 - `GET /api/alerts?limit=10&recent_minutes=30` — recent dashboard alert window
 - `GET /api/alerts?alert_id=<id>` — retrieve a specific alert event
 - `GET /api/alerts/count?recent_minutes=30` — count of recent alert events for the dashboard badge
-- `GET /api/events?limit=100` — saved event snapshots; optional `target`, `event_id`, and time-window filters
+- `GET /api/events?limit=100` — saved target-impact investigation snapshots; optional `target`, `event_id`, and time-window filters
 - `DELETE /api/alerts` — clear logged alert events only
 - `GET /api/maintenance/stats` — row counts and DB size
 - `GET /api/settings/retention` / `PUT /api/settings/retention` — automatic prune retention days
@@ -244,7 +245,7 @@ Each run's snapshot is included in `GET /api/runs` as `incident_context`; the
 - `POST /api/maintenance/vacuum` — compact SQLite DB/WAL
 - `GET /api/summary?target=&window=1h|24h|7d|30d|custom` — time series for charts
 - `GET /api/runs?target=&window=&limit=&at=` — raw run list; `at` returns runs at or before a selected snapshot time
-- `GET /api/incident-context?target=&window=` — latest path/probe event context in the selected window
+- `GET /api/incident-context?target=&window=` — latest target-impact investigation context in the selected window
 - `GET /api/runs/{id}/hops` — full hop-by-hop path for one run, including whether each hop came from MTR or traceroute fallback
 - `GET /api/runs?target=...` includes optional per-run tracepath sidecar metadata for targets with `tracepath_enabled: true` and UDP MTR selected.
 - `GET /api/export.csv?target=&window=` — CSV export for reports

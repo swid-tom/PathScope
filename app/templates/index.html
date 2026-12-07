@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <title>PathScope — Network Path &amp; Edge Monitor</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-  <link rel="stylesheet" href="/static/style.css?v=alert-detail-compact-1" />
+  <link rel="stylesheet" href="/static/style.css?v=side-menu-auto-theme-1" />
   <script src="/static/theme.js?v=compact-header-1" defer></script>
 </head>
 <body>
@@ -39,12 +39,12 @@
       </section>
       <section class="menu-section">
         <h2>Appearance</h2>
-        <label class="theme-control" title="Full mode shifts from deep navy at night to a lighter blue-toned palette in daytime, using your local time.">
+        <label class="theme-control" title="Auto mode shifts from deep navy at night to a lighter blue-toned palette in daytime, using your local time.">
           Theme
           <select id="themeSelect" aria-label="Color theme">
             <option value="dark">Dark</option>
             <option value="light">Light</option>
-            <option value="full">Full</option>
+            <option value="full">Auto</option>
           </select>
         </label>
       </section>
@@ -118,8 +118,8 @@
         <p>The hop table below gives the run timestamp, probe source, raw hop latency, loss, jitter, BGP origin ASN and prefix, organization, and approximate geography. Traceroute fills only unanswered MTR hop numbers when it gets a response. ASN source is shown on hover. Its Network / ISP column labels Tier 1 providers, private addresses, CGNAT, and other network types.</p>
       </details>
       <details>
-        <summary>Path change context</summary>
-        <p>On path changes and probe failures, PathScope records event snapshots. The dashboard shows the four latest summaries; use Events for full event details. External evidence is correlational, not proof of cause.</p>
+        <summary>Target-impact investigations</summary>
+        <p>PathScope starts an investigation when destination latency, jitter, or loss crosses the target's configured alert threshold. Path changes and probe or service status are included as supporting evidence, but do not trigger an investigation on their own. External evidence is correlational, not proof of cause.</p>
       </details>
       <details>
         <summary>Time windows and export</summary>
@@ -143,11 +143,11 @@
 
   <section class="incident-context-section">
     <div class="section-heading compact-heading">
-      <h2>Recent path &amp; probe events</h2>
+      <h2>Recent target-impact events</h2>
       <a class="button-link" href="/events">View all events</a>
     </div>
     <div id="incidentContext" class="incident-context event-summary-grid" role="status" aria-live="polite">
-      No path changes or probe failures in the selected window.
+      No target-impact events in the selected window. Investigations start when destination latency, jitter, or loss crosses a configured threshold.
     </div>
   </section>
 
@@ -221,6 +221,6 @@
 
     <script src="/static/alert-details.js?v=health-transitions-1"></script>
     <script src="/static/incident-context.js?v=health-transitions-1"></script>
-    <script src="/static/dashboard.js?v=side-menu-1"></script>
+    <script src="/static/dashboard.js?v=target-impact-1"></script>
 </body>
 </html>
